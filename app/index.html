@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<meta name="description" content="Install, check and set up FlatShift steering wheel buttons.">
+<meta name="theme-color" content="#14161a">
+<title>FlatShift wheel buttons</title>
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/saira.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="https://github.com/GameRiot6408/FlatShift"><img src="icons/icon.svg" alt="" width="32" height="32"><span>FlatShift</span></a>
+  <div class="row">
+    <button class="btn" id="install">Install firmware</button>
+    <button class="btn primary" id="connect">Connect</button>
+  </div>
+</header>
+<main>
+  <section class="live">
+    <div class="lamps" id="lamps" role="img" aria-label="Wheel buttons"></div>
+    <h1 id="headline" aria-live="polite"></h1>
+    <p id="detail"></p>
+    <div id="progress" class="progress" hidden><i></i></div>
+  </section>
+  <dl class="facts" id="facts" hidden></dl>
+  <section id="settings" hidden></section>
+  <section id="other">
+    <h2>Other boards</h2>
+    <p>The Install button above is for ESP32 boards. It recognises the C3, C6, S2, S3 and original ESP32 by itself.</p>
+    <ul>
+      <li>Raspberry Pi Pico: hold BOOTSEL while plugging it in, then drag <a data-file="flatshift-rp2040.uf2">flatshift-rp2040.uf2</a> onto the drive that appears. For a Pico 2 use <a data-file="flatshift-rp2350.uf2">flatshift-rp2350.uf2</a>.</li>
+      <li>Pro Micro and Leonardo: upload from Arduino IDE, as described in <a href="https://github.com/GameRiot6408/FlatShift#install">the install guide</a>.</li>
+    </ul>
+  </section>
+</main>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<noscript>This page needs JavaScript.</noscript>
+</body>
+</html>

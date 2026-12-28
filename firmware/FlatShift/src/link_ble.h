@@ -32,7 +32,7 @@ class BleLink : public NimBLEServerCallbacks, public NimBLECharacteristicCallbac
     static NimBLEHIDDevice hid(server);
     hid.setManufacturer("FlatShift");
     hid.setPnp(0x01, 0x02E5, 0xF165, 0x0090);
-    hid.setHidInfo(0x00, 0x03);  // can wake the PC, normally connectable
+    hid.setHidInfo(0x00, 0x02);  // normally connectable
     hid.setReportMap(const_cast<uint8_t*>(HID_DESCRIPTOR), sizeof(HID_DESCRIPTOR));
     input_ = hid.getInputReport(HID_REPORT_ID);
     input_->setCallbacks(this);

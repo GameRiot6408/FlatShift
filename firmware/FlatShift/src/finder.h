@@ -24,6 +24,7 @@ class Finder {
     stop();
     outCount_ = dataCount_ = 0;
     steps_ = 0;
+    rechecks_ = 0;
     for (uint8_t i = 0; i < sizeof(PINS); i++) {
       const uint8_t p = PINS[i];
       halClaim(p);
@@ -61,7 +62,8 @@ class Finder {
     // Chips that were not powered yet, or a wire just attached: start over.
     if (++steps_ >= RECHECK_STEPS) {
       steps_ = 0;
-      if (heldPins() != held_) start();
+      // Also every 10 s, in case a button moved while learning the idle state.
+      if (heldPins() != held_ || ++rechecks_ >= 10) start();
       return false;
     }
     if (!dataCount_) return false;
@@ -195,6 +197,7 @@ class Finder {
   uint8_t dataCount_ = 0;
   uint8_t streak_ = 0;
   uint8_t held_ = 0;
+  uint8_t rechecks_ = 0;
   uint16_t steps_ = 0;
   uint16_t pairs_ = 0;
   uint16_t pair_ = 0;

@@ -70,7 +70,73 @@ jobs:
           arduino-cli compile --warnings default --fqbn "$FQBN" "${props[@]}" --output-dir out firmware/FlatShift
           mkdir dist
           cp "out/FlatShift.ino.$EXT" "dist/flatshift-$NAME.${EXT#merged.}"
+      - name: Drop the empty padding
+        if: matrix.ext == 'merged.bin'
+        run: |
+          python3 - <<'PY'
+          import glob
+          for f in glob.glob('dist/*.bin'):
+              data = open(f, 'rb').read().rstrip(b'\xff')
+              data += b'\xff' * (-len(data) % 4096)
+              open(f, 'wb').write(data)
+              print(f, len(data))
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: firmware-${{ matrix.name }}
           path: dist/
+
+  pages:
+    name: publish setup page
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [test, firmware]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          merge-multiple: true
+          path: app/firmware
+      - name: List the firmware files
+        run: |
+          files=$(ls app/firmware | jq -Rnc '[inputs]')
+          echo "{\"files\": $files}" > app/firmware/manifest.json
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: app
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, firmware]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          merge-multiple: true
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The release may already exist if it was started from GitHub's website.
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --notes ""
+          gh release edit "$GITHUB_REF_NAME" --title "FlatShift $GITHUB_REF_NAME" --notes-file docs/release-notes.md
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber

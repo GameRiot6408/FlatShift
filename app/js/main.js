@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { Board, STATUS, reasonText } from './board.js';
+import { install } from './installer.js';
+import { SerialLink } from './link.js';
+import { h, setText, toast } from './util.js';
+
+const $ = (id) => document.getElementById(id);
+const board = new Board();
+let link = null;
+let mode = 'off'; // off | connecting | on | installing
+let auto = true;
+let lastFrames = 0;
+let worstUs = 0;
+let lastStatus = -1;
+
+// ---- lamps ----------------------------------------------------------------
+
+let lamps = [];
+let seen = 0;
+function drawLamps(chips) {
+  if (lamps.length === chips * 8) return;
+  seen = 0;
+  lamps = Array.from({ length: chips * 8 }, (_, i) => {
+    const el = h('div', { class: 'lamp' }, h('span', { text: String(i + 1) }));
+    el.style.setProperty('--b', `var(--band-${i >> 3})`);
+    return el;
+  });
+  $('lamps').style.setProperty('--cols', [8, 8, 12, 16][chips - 1]);
+  $('lamps').replaceChildren(...lamps);
+}
+function light(buttons) {
+  seen |= buttons;
+  lamps.forEach((el, i) => {
+    el.classList.toggle('on', !!(buttons >>> i & 1));
+    el.classList.toggle('seen', !!(seen >>> i & 1));
+  });
+}
+
+// ---- what is going on, in words -------------------------------------------
+
+const pin = (n) => `${board.hello.prefix}${board.hello.prefix === 'D' ? '' : ' '}${n}`;
+const wiring = () => `MISO on ${pin(board.cfg.data)}, SCK on ${pin(board.cfg.clk)}, CS on ${pin(board.cfg.load)}`;
+
+function say(headline, detail) {
+  setText($('headline'), headline);
+  setText($('detail'), detail);
+}
+
+function pad() {
+  return [...(navigator.getGamepads?.() ?? [])].find((g) => g && /flatshift/i.test(g.id));
+}
+
+function describe() {
+  if (mode === 'installing') return;
+  if (mode === 'connecting') return say('Connecting', 'Asking the board who it is.');
+  if (mode === 'off') {
+    if (pad()) return say('Your PC sees the wheel', 'These lamps show exactly what your games receive. Press buttons to test them.');
+    if (!('serial' in navigator)) {
+      return say('Open this page in Chrome or Edge', 'Installing and setting up need a browser on a computer that can use USB serial ports.');
+    }
+    return say('Every button, the moment you press it', 'Plug the wheel in with a USB data cable. New board: press Install firmware. Already installed: press Connect.');
+  }
+  const { live, hello } = board;
+  if (!live) return;
+  if (live.status & STATUS.FINDING) {
+    if (!live.dataPins) return say('No shift registers found yet', 'Check that the button board has power and that MISO is connected. This keeps looking by itself.');
+    return say('Hold any button on the wheel', 'One second is enough. That tells FlatShift which pins your button board is wired to.');
+  }
+  if (live.status & STATUS.FAULT) {
+    return say('The button board stopped answering', 'Check the MISO wire and its power. All buttons are released until it is back.');
+  }
+  if (live.status & STATUS.USB) return say('Wired and ready', 'Your PC sees a controller called FlatShift. Press buttons to test them.');
+  if (live.status & STATUS.READY) return say('Paired and ready', 'You can unplug the cable. The wheel keeps working over Bluetooth while it has power.');
+  if (live.status & STATUS.CONNECTED) return say('Pairing', 'Your PC is connected but has not finished pairing yet.');
+  if (hello.ble) return say('Ready to pair', 'On your PC open Settings, Bluetooth & devices, Add device, Bluetooth, and pick FlatShift.');
+  return say('Waiting for USB', 'The buttons work, but no PC has started the USB controller yet.');
+}
+
+function fact(name, value, bad) {
+  return [h('dt', { text: name }), h('dd', { class: bad ? 'bad' : '', text: value })];
+}
+
+function facts() {
+  const { live, hello, cfg } = board;
+  $('facts').hidden = !(mode === 'on' && live);
+  if (mode !== 'on' || !live) return;
+  const rows = [
+    ...fact('Board', `${hello.board}, firmware ${hello.ver}`),
+    ...fact('Wiring', cfg.known ? wiring() : 'Not found yet'),
+  ];
+  if (hello.ble && !(live.status & STATUS.USB)) {
+    const ms = live.interval * 1.25;
+    rows.push(...fact('Bluetooth', live.interval
+      ? `Sends every ${ms} ms${ms > 11.25 ? ', slower than it could be. Asking your PC for 7.5 ms' : ''}`
+      : 'Not connected'));
+    rows.push(...fact('Dropouts since power-on', live.drops ? `${live.drops}. Last time ${reasonText(live.reason)}` : 'None', live.drops > 0));
+  }
+  rows.push(...fact('Slowest scan', `${(worstUs / 1000).toFixed(2)} ms`));
+  if (hello.boot !== 'normal') {
+    rows.push(...fact('Last restart', hello.boot === 'brownout'
+      ? 'Power dipped too low. Use a stronger supply or battery, and put a 100 µF capacitor across the board’s 5V and GND'
+      : `The firmware restarted itself after a ${hello.boot}. Please report it on GitHub`, true));
+  }
+  // Rebuild only on change, so text can be selected and copied.
+  const key = rows.map((r) => r.textContent).join('|');
+  if (key !== facts.key) $('facts').replaceChildren(...rows);
+  facts.key = key;
+}
+
+// ---- settings -------------------------------------------------------------
+
+function select(label, options, value, change) {
+  const node = h('select', {}, options.map(([v, text]) => h('option', { value: v, selected: v === value, text })));
+  node.addEventListener('change', () => change(Number(node.value)));
+  return h('label', {}, label, node);
+}
+
+function settings() {
+  $('settings').hidden = !(mode === 'on' && board.ready);
+  if ($('settings').hidden) return;
+  const { cfg, hello } = board;
+  const pins = { ...cfg };
+  const choices = hello.pins.map((p) => [p, pin(p)]);
+  const apply = h('button', { class: 'btn', text: 'Use these pins', disabled: true });
+  const pinSelect = (label, key) => select(label, choices, cfg[key], (v) => {
+    pins[key] = v;
+    apply.disabled = new Set([pins.data, pins.clk, pins.load]).size < 3;
+  });
+  apply.addEventListener('click', () => send(`set pins ${pins.data} ${pins.clk} ${pins.load}`));
+  const twice = (text, sure, action) => {
+    const b = h('button', { class: 'btn danger', text });
+    let armed = false;
+    b.addEventListener('click', () => {
+      if (armed) action();
+      armed = !armed;
+      b.textContent = armed ? sure : text;
+      setTimeout(() => { armed = false; b.textContent = text; }, 4000);
+    });
+    return b;
+  };
+  $('settings').replaceChildren(...[
+    h('h2', { text: 'Settings' }),
+    h('p', { text: 'Changes are saved on the board straight away.' }),
+    h('div', { class: 'group row' },
+      pinSelect('MISO', 'data'), pinSelect('SCK', 'clk'), pinSelect('CS', 'load'), apply,
+      !!hello.canfind && h('button', { class: 'btn', text: 'Find them for me', onclick: () => send('find') })),
+    h('div', { class: 'group row' },
+      select('74HC165 chips', [1, 2, 3, 4].map((n) => [n, `${n} (${n * 8} buttons)`]), cfg.chips, (v) => send(`set chips ${v}`)),
+      select('Ignore contact bounce for', [...new Set([2, 3, 5, 8, 12, 20, 30, cfg.debounce])].sort((a, b) => a - b).map((n) => [n, `${n} ms`]), cfg.debounce, (v) => send(`set debounce ${v}`)),
+      !!hello.ble && select('Bluetooth strength', [...new Set([-6, 0, 3, 6, 9, cfg.power])].sort((a, b) => a - b).map((n) => [n, `${n} dBm`]), cfg.power, (v) => send(`set power ${v}`))),
+    h('p', { class: 'note', text: 'Raise the bounce time only if one press sometimes counts twice. It never delays a press.' }),
+    h('div', { class: 'group row' },
+      !!hello.ble && twice('Forget paired PCs', 'Press again to forget them', () => send('forget')),
+      twice('Factory reset', 'Press again to reset', () => send('defaults'))),
+  ].filter(Boolean));
+}
+
+// ---- connection -----------------------------------------------------------
+
+const send = (line) => link?.write(line);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function refresh() {
+  setText($('connect'), mode === 'on' ? 'Disconnect' : 'Connect');
+  $('connect').disabled = mode === 'connecting' || mode === 'installing';
+  $('install').disabled = mode === 'connecting' || mode === 'installing';
+  if (mode !== 'on') light(0);
+  drawLamps(board.cfg?.chips ?? 3);
+  describe();
+  facts();
+  settings();
+}
+
+function receive(line) {
+  const what = board.receive(line);
+  if (what === 'live') {
+    light(board.live.status & STATUS.FINDING ? 0 : board.live.buttons);
+    worstUs = Math.max(worstUs, board.live.loopUs);
+    describe();
+    if (board.live.status !== lastStatus) {
+      lastStatus = board.live.status;
+      facts();
+    }
+  } else if (what === 'cfg' && mode === 'on') {
+    drawLamps(board.cfg?.chips ?? 3);
+    settings();
+    facts();
+  } else if (what === 'err') toast(`The board said: ${board.message}`, 'bad');
+  else if (what === 'ok') toast({ set: 'Saved.', find: 'Looking for the pins.', forget: 'Paired PCs forgotten. Remove FlatShift from your PC too, then pair again.', defaults: 'Back to factory settings.' }[board.message] ?? 'Done.', 'good');
+}
+
+async function open(port, quiet = false) {
+  if (mode !== 'off') return;
+  mode = 'connecting';
+  board.reset();
+  refresh();
+  const mine = new SerialLink(port, receive, (lost) => {
+    if (link !== mine) return;
+    link = null;
+    mode = 'off';
+    board.reset();
+    if (lost) toast('Cable unplugged.');
+    refresh();
+  });
+  try {
+    await mine.open();
+    link = mine;
+    for (let n = 0; n < 8 && !board.ready && !mine.closed; n++) {
+      send('?');
+      await sleep(400);
+    }
+    if (!board.ready) throw new Error();
+    send('stream 50');
+    mode = 'on';
+  } catch {
+    if (link === mine) {
+      await mine.close();
+      link = null;
+    }
+    mode = 'off';
+    if (!quiet) toast('No answer on that port. Is FlatShift installed, and is the Arduino Serial Monitor closed?', 'bad');
+  }
+  refresh();
+}
+
+async function pick() {
+  if (!('serial' in navigator)) {
+    toast('Use Chrome or Edge on a computer.', 'bad');
+    return null;
+  }
+  try {
+    return await navigator.serial.requestPort();
+  } catch {
+    return null; // the picker was closed
+  }
+}
+
+$('connect').addEventListener('click', async () => {
+  if (mode === 'on') {
+    auto = false;
+    return link.close();
+  }
+  const port = await pick();
+  if (!port) return;
+  auto = true;
+  await open(port);
+});
+
+$('install').addEventListener('click', async () => {
+  // Already connected: install on that board without asking again.
+  let port = link?.port;
+  if (link) await link.close();
+  port ??= await pick();
+  if (!port) return;
+  mode = 'installing';
+  refresh();
+  $('progress').hidden = false;
+  let ok = false;
+  try {
+    const chip = await install(port, (text, done) => {
+      say(done ? `${text}: ${Math.round(done * 100)} %` : text, 'Keep the cable plugged in.');
+      $('progress').firstElementChild.style.transform = `scaleX(${done})`;
+    });
+    toast(`Installed on the ${chip}.`, 'good');
+    ok = true;
+  } catch (e) {
+    toast(e.message || 'Installing failed. Try again.', 'bad');
+  }
+  $('progress').hidden = true;
+  mode = 'off';
+  auto = true;
+  refresh();
+  if (!ok) return;
+  // The board restarts, and may come back as a new port.
+  for (let n = 0; n < 4 && mode === 'off'; n++) {
+    await sleep(1500);
+    await open(port, true);
+  }
+  if (mode === 'off') toast('Installed. Unplug the board, plug it back in and press Connect.');
+});
+
+if ('serial' in navigator) {
+  navigator.serial.addEventListener('connect', (e) => {
+    if (mode === 'off' && auto) setTimeout(() => mode === 'off' && auto && open(e.target, true), 900);
+  });
+  navigator.serial.getPorts().then(async (ports) => {
+    for (const p of ports) if (mode === 'off') await open(p, true);
+  });
+}
+
+setInterval(() => {
+  if (mode !== 'on') return;
+  send('ping');
+  if (board.frames === lastFrames) send('stream 50');
+  lastFrames = board.frames;
+  facts();
+  worstUs = 0;
+}, 1000);
+
+// Without a cable, show what the PC receives from the wheel.
+function frame() {
+  if (mode === 'off') {
+    const g = pad();
+    if (g) light(g.buttons.reduce((v, b, i) => (b.pressed && i < 32 ? v | (1 << i) : v), 0) >>> 0);
+    describe();
+  }
+  requestAnimationFrame(frame);
+}
+
+fetch('firmware/manifest.json').then((r) => (r.ok ? r.json() : { files: [] })).catch(() => ({ files: [] })).then(({ files }) => {
+  for (const a of document.querySelectorAll('a[data-file]')) {
+    a.href = files.includes(a.dataset.file) ? `firmware/${a.dataset.file}` : 'https://github.com/GameRiot6408/FlatShift/releases';
+  }
+});
+
+refresh();
+frame();
