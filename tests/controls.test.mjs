@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// How controls are recognised by moving them.  node --test tests/
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { KINDS, TYPE, freeButtons, place, plainButtons } from '../app/js/controls.js';
+
+const learner = (id) => { const k = KINDS.find((x) => x.id === id); return Object.assign(k.learner(), { ask0: k.ask }); };
+const frame = (on = [], touched = [], levels = {}) => ({
+  on: new Set(on), touched: new Set(touched), levels: new Map(Object.entries(levels).map(([k, v]) => [Number(k), v])),
+});
+const hold = (l, n, ...args) => { for (let i = 0; i < n && !l.done; i++) l.see(frame(...args)); };
+
+test('encoder: finds both wires and the steps per click', () => {
+  for (const [option, rests] of [[4, [[]]], [4, [[8, 9]]], [2, [[], [8, 9]]], [1, [[], [8], [8, 9], [9]]]]) {
+    const l = learner('encoder');
+    for (let n = 1; n < 12 && !l.done; n++) {
+      l.see(frame([8], [8, 9]));
+      hold(l, 6, rests[n % rests.length]);
+    }
+    assert.ok(l.done);
+    l.result[0].src.sort();
+    assert.deepEqual(l.result, [{ type: TYPE.ENCODER, option, src: [8, 9] }]);
+  }
+});
+
+test('rotary switch: keeps the order, even when two moves share a frame', () => {
+  const l = learner('switch');
+  l.see(frame([5]));
+  l.see(frame([3], [5, 3])); // left 5, arrived on 3
+  l.see(frame([], [3]));
+  l.see(frame([7], [7]));
+  l.see(frame([7]));
+  assert.ok(l.enough);
+  assert.deepEqual(l.result[0].src, [5, 3, 7]);
+});
+
+test('ladder switch: learns levels and ignores the way between them', () => {
+  const l = learner('ladder');
+  for (const v of [0, 820, 1640, 2460, 3280, 4095]) {
+    l.see(frame([], [], { 128: v + 200, 129: 4095 }));
+    for (let i = 0; i < 14; i++) l.see(frame([], [], { 128: v + (i % 3) * 10, 129: 4095 }));
+  }
+  assert.equal(l.result[0].src[0], 128);
+  assert.equal(l.result[0].src.length, 7);
+  assert.ok(l.result[0].src.every((v) => v <= 254));
+});
+
+test('joystick: one axis after the other', () => {
+  const l = learner('stick');
+  const sweep = (pin, other) => {
+    for (const v of [2000, 1000, 100, 1000, 2050, 3000, 3990, 3000, ...Array(12).fill(2010)]) {
+      l.see(frame([], [], { [pin]: v, [other]: 2100 + (v % 7) * 90 }));
+    }
+  };
+  sweep(130, 131);
+  assert.match(l.ask, /up/);
+  assert.ok(!l.done);
+  sweep(131, 130);
+  assert.ok(l.done);
+  assert.deepEqual(l.result.map((c) => [c.src[0], c.lo, c.hi, c.option]), [[130, 100, 3990, 1], [131, 100, 3990, 1]]);
+  assert.ok(Math.abs(l.result[0].mid - 2010) < 5);
+});
+
+test('pot: the end it is left on is zero, and switches are not pots', () => {
+  for (const [end, lo, hi] of [[50, 50, 4000], [4000, 4000, 50]]) {
+    const l = learner('pot');
+    for (const v of [900, 50, 900, 2000, 3000, 4000, 3000, 2000, 900, end, end]) l.see(frame([], [], { 129: v, 128: v > 2000 ? 4095 : 0 }));
+    assert.ok(l.enough);
+    assert.deepEqual([l.result[0].src[0], l.result[0].lo, l.result[0].hi], [129, lo, hi]);
+  }
+});
+
+test('D-pad: four presses in order, one frame of bounce each', () => {
+  const l = learner('hat');
+  for (const s of [4, 6, 5, 7]) {
+    l.see(frame([s], [s]));
+    l.see(frame([s], [s]));
+    l.see(frame([], [s]));
+    l.see(frame());
+  }
+  assert.ok(l.done);
+  assert.deepEqual(l.result[0].src, [4, 6, 5, 7]);
+});
+
+test('a button on its own pin ignores the shift registers', () => {
+  const l = learner('button');
+  l.see(frame([3], [3]));
+  assert.ok(!l.done);
+  l.see(frame([138], [138]));
+  assert.deepEqual(l.result[0].src, [138]);
+});
+
+test('buttons: reuses the numbers its own wires gave up', () => {
+  const hello = { controls: 3 };
+  const [a] = place([{ type: TYPE.ENCODER, option: 4, src: [8, 9] }], hello, 3, []);
+  assert.deepEqual([a.i, a.out], [0, 8]);
+  const [b] = place([{ type: TYPE.SWITCH, src: [0, 2, 4] }], hello, 3, [a]);
+  assert.deepEqual([b.i, b.out], [1, 24]); // 0, 2 and 4 are not in a row
+  assert.deepEqual(plainButtons(1, [b]), [1, 3, 5, 6, 7]);
+  const stick = place([{ type: TYPE.AXIS, src: [128] }], hello, 3, [a, b]);
+  assert.equal(stick[0].out, 0);
+  assert.throws(() => place([{ type: TYPE.BUTTON, src: [130] }], hello, 3, [a, b, stick[0]]), /all are used/);
+  assert.equal(freeButtons(61, 0, [], { i: 0, type: TYPE.SWITCH, src: [] }), -1);
+});

@@ -160,18 +160,109 @@ try {
   tell('!wire 1');
   await says('Wired and ready');
 
+  const add = async (kind) => {
+    await button('Add a control').click();
+    await page.locator('.kind', { hasText: kind }).first().click();
+    await wait(250);
+  };
+  const row = (text) => page.locator('.control', { hasText: text });
+  const shows = (text, want) => until(`${text} to show "${want}"`, async () => {
+    const got = await row(text).locator('output').first().textContent();
+    return (want instanceof RegExp ? want.test(got) : got === want) || got;
+  });
+
+  step('adds an encoder on two spare pins by turning it');
+  await add('Rotary encoder');
+  const quarter = [[1, 0], [1, 1], [0, 1], [0, 0]];
+  const click = async (way = 1) => {
+    for (const [a, b] of quarter) {
+      tell(`!ground ${way > 0 ? 20 : 21} ${a}`);
+      tell(`!ground ${way > 0 ? 21 : 20} ${b}`);
+      await wait(8);
+    }
+    await wait(150);
+  };
+  for (let n = 0; n < 8 && !(await row('Encoder').count()); n++) await click();
+  await until('the encoder', async () => (await row('Encoder').count()) === 1);
+  assert.match(await row('Encoder').textContent(), /Buttons 25 and 26, on GPIO (20, GPIO 21|21, GPIO 20)/);
+  await wait(300);
+  await page.evaluate(() => {
+    window.taps = {};
+    new MutationObserver((list) => {
+      for (const m of list) if (m.target.matches('.lamp.on') && !/ on/.test(m.oldValue)) window.taps[m.target.textContent] = (window.taps[m.target.textContent] || 0) + 1;
+    }).observe(document.querySelector('#lamps'), { subtree: true, attributeFilter: ['class'], attributeOldValue: true });
+  });
+  for (let n = 0; n < 3; n++) await click();
+  await wait(200);
+  const taps = await page.evaluate(() => window.taps);
+  assert.deepEqual(Object.values(taps), [3]);
+  await button('Swap direction').click();
+  await wait(300);
+  await click();
+  await wait(200);
+  assert.equal(Object.keys(await page.evaluate(() => window.taps)).length, 2);
+
+  step('adds a 6 position switch by turning it');
+  tell('!press 10');
+  await wait(100);
+  await add('one wire per position');
+  for (const bit of [5, 6, 7, 8, 9]) {
+    tell('!press 0');
+    await wait(5);
+    tell(`!press ${(1 << bit).toString(16)}`);
+    await wait(120);
+  }
+  await until('six positions', async () => (await page.locator('.learning').textContent()).includes('6 positions'));
+  await button('Done').click();
+  await shows('Rotary switch', '10');
+  assert.match(await row('Rotary switch').textContent(), /Buttons 5 to 10, on inputs 5 to 10/);
+  tell('!press 40');
+  await shows('Rotary switch', '7');
+  await row('Rotary switch').getByLabel('Turning it').selectOption('1');
+  await until('two buttons', async () => /Buttons 5 and 6/.test(await row('Rotary switch').textContent()));
+
+  step('adds a joystick by moving it');
+  tell('!pot 0 2000');
+  tell('!pot 2 2100');
+  await wait(100);
+  await add('Joystick');
+  for (const pin of [0, 2]) {
+    for (const v of [1000, 60, 1000, 2050, 3000, 4000, 3000, 2050]) {
+      tell(`!pot ${pin} ${v}`);
+      await wait(60);
+    }
+    await wait(500);
+  }
+  await until('both axes', async () => (await row('Joystick').count()) === 2);
+  await shows('Axis X, on GPIO 0', '50 %');
+  tell('!pot 0 4000');
+  await shows('Axis X, on GPIO 0', '100 %');
+  tell('!pot 2 60');
+  await shows('Axis Y, on GPIO 2', '0 %');
+  await row('Axis Y').getByRole('button', { name: 'Reverse' }).click();
+  await shows('Axis Y, on GPIO 2', '100 %');
+
+  step('cancels and removes');
+  await add('Toggle switch');
+  await button('Cancel').click();
+  await button('Add a control').waitFor();
+  await row('Encoder').getByRole('button', { name: 'Remove' }).click();
+  await until('it to go', async () => (await row('Encoder').count()) === 0);
+  tell('!press 0');
+
   step('survives a pulled cable');
   await page.evaluate(() => window.__unplug());
   await says('Every button, the moment you press it');
   await page.evaluate(() => window.__replug());
   await says('Wired and ready');
+  await until('the controls to come back', async () => (await page.locator('.control').count()) === 3);
 
   step('explains the Bluetooth states');
   const { hello, cfg } = await page.evaluate(async () => {
     const { Board } = await import('./js/board.js');
     const b = new Board();
     b.receive('{"t":"hello","pins":[1,2,3],"ble":1,"boot":"brownout","prefix":"GPIO"}');
-    b.receive('s c 1 1 6 2a 3 208 5a 10 1');
+    b.receive('s c 8000000000000001 1 0 6 2a 3 208 5a 10 1');
     const { reasonText } = await import('./js/board.js');
     return { hello: b.live, cfg: reasonText(b.live.reason) };
   });

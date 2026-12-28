@@ -12,12 +12,19 @@ const REASONS = {
 };
 export const reasonText = (code) => REASONS[code] ?? `Bluetooth code 0x${code.toString(16)}`;
 
+const BUTTON_MASK = (1n << 60n) - 1n;
+export const PROTOCOL = 2;
+
 export class Board {
   constructor() { this.reset(); }
   reset() {
     this.hello = null;
     this.cfg = null;
     this.live = null;
+    this.controls = [];
+    this.axes = [];
+    this.readings = [];
+    this.learn = null;
     this.frames = 0;
   }
   get ready() { return !!(this.hello && this.cfg); }
@@ -26,18 +33,37 @@ export class Board {
   receive(line) {
     line = line.trim();
     if (line.startsWith('s ')) {
-      const f = line.split(' ').slice(1).map((x) => parseInt(x, 16));
-      if (f.length !== 10 || f.some(Number.isNaN)) return null;
-      const [status, buttons, raw, interval, sent, drops, reason, loopUs, uptime, dataPins] = f;
-      this.live = { status, buttons, raw, interval, sent, drops, reason, loopUs, uptime, dataPins };
+      const words = line.split(' ').slice(1);
+      if (words.length !== 11 || words.some((w) => !/^[0-9a-f]+$/.test(w))) return null;
+      const [status, , , , interval, sent, drops, reason, loopUs, uptime, dataPins] = words.map((x) => parseInt(x, 16));
+      const [all, raw, touched] = words.slice(1, 4).map((x) => BigInt(`0x${x}`));
+      this.live = {
+        status, buttons: all & BUTTON_MASK, hat: Number(all >> 60n), raw, touched,
+        interval, sent, drops, reason, loopUs, uptime, dataPins,
+      };
       this.frames++;
       return 'live';
+    }
+    if (line.startsWith('a ') || line.startsWith('l ')) {
+      const f = line.split(' ').slice(1).map((x) => parseInt(x, 16));
+      if (f.some(Number.isNaN)) return null;
+      if (line[0] === 'a') {
+        this.axes = f.slice(0, 8);
+        this.readings = f.slice(8);
+        return 'axes';
+      }
+      this.learn = { low: f[0], touched: f[1], analog: f.slice(2) };
+      return 'learn';
     }
     if (line[0] !== '{') return null;
     let m;
     try { m = JSON.parse(line); } catch { return null; }
     if (m.t === 'hello' && Array.isArray(m.pins)) { this.hello = m; return 'cfg'; }
     if (m.t === 'cfg') { this.cfg = m; return 'cfg'; }
+    if (m.t === 'control' && m.i >= 0 && m.i < 32) {
+      this.controls[m.i] = m.type ? m : null;
+      return 'control';
+    }
     if (m.t === 'ok') { this.message = m.c; return 'ok'; }
     if (m.t === 'err') { this.message = String(m.m); return 'err'; }
     return null;

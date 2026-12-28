@@ -222,6 +222,7 @@ class App {
     // pot reads something in between.
     for (uint8_t i = 0; i < sizeof(ADC_PINS); i++) {
       learnAnalog_[i] = NO_READING;
+      learnBetween_[i] = 0;
       if (pinFree(ADC_PINS[i])) halAnalogBegin(ADC_PINS[i], true);
     }
     touched_.clear();
@@ -240,6 +241,12 @@ class App {
     if (pinFree(p)) {
       const uint16_t v = halAnalogRead(p);
       learnAnalog_[learnNext_] = v;
+      // Steadily in between: a pot, so stop the pull-up from bending its reading.
+      uint8_t& between = learnBetween_[learnNext_];
+      if (between < 20) {
+        between = v > 400 && v < 3700 ? (uint8_t)(between + 1) : 0;
+        if (between == 20) halAnalogBegin(p, false);
+      }
       for (uint8_t i = 0; i < sizeof(PINS); i++)
         if (PINS[i] == p) low = v < 400 ? low | 1UL << i : low & ~(1UL << i);
     }
@@ -725,6 +732,7 @@ class App {
   uint32_t learnLow_ = 0;
   uint32_t learnTouched_ = 0;
   uint16_t learnAnalog_[sizeof(ADC_PINS)];
+  uint8_t learnBetween_[sizeof(ADC_PINS)];
   uint8_t learnNext_ = 0;
   bool learning_ = false;
   bool settled_ = false;

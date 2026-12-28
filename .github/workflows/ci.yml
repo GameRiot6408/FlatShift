@@ -25,6 +25,7 @@ jobs:
         run: |
           npm install --no-save playwright@1
           npx playwright install --with-deps chromium
+          node --test tests/*.test.mjs
           sh tests/e2e.sh
 
   firmware:

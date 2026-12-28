@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The real firmware as a process: serial on stdin/stdout, a simulated button
 // board on GPIO 3 (data), 10 (clock) and 1 (load). Lines starting with '!'
-// control it:  !press <hex mask>   !wire <0|1>
+// control it:  !press <hex mask>   !wire <0|1>   !ground <pin> <0|1>   !pot <pin> <0..4095>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -14,6 +14,8 @@ int main() {
   sim::board.data = 3;
   sim::board.clk = 10;
   sim::board.load = 1;
+  for (auto& v : sim::pot) v = -1;
+  sim::hiss = [] { return rand() % 31 - 15; };
   static fs165::App app;
   app.setup();
   Serial.room = 4096;
@@ -29,8 +31,11 @@ int main() {
     while ((end = incoming.find('\n')) != std::string::npos) {
       const std::string line = incoming.substr(0, end);
       incoming.erase(0, end + 1);
-      unsigned v;
-      if (sscanf(line.c_str(), "!press %x", &v) == 1) sim::board.pressed = v;
+      unsigned v, pin;
+      unsigned long long mask;
+      if (sscanf(line.c_str(), "!press %llx", &mask) == 1) sim::board.pressed = mask;
+      else if (sscanf(line.c_str(), "!ground %u %u", &pin, &v) == 2 && pin < 64) sim::grounded[pin] = v;
+      else if (sscanf(line.c_str(), "!pot %u %u", &pin, &v) == 2 && pin < 64) sim::pot[pin] = (int)v;
       else if (sscanf(line.c_str(), "!wire %u", &v) == 1) sim::board.dataWire = v;
       else Serial.rx += line + "\n";
     }

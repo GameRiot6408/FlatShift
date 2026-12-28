@@ -1,18 +1,35 @@
 # FlatShift
 
-Firmware that turns a steering wheel button board into a fast, dependable game controller, over **Bluetooth** or **USB**. It reads up to 32 buttons through 74HC165 shift registers, and it works out the wiring by itself.
+Firmware that turns a DIY steering wheel or button box into a fast, dependable game controller, over **Bluetooth** or **USB**. Buttons, encoders, 6 and 12 position switches, toggles, D-pads, pots, paddles and joysticks, on 74HC165 shift registers or straight on the board's pins. It works out the wiring by itself.
 
 **[Open the setup page](https://gameriot6408.github.io/FlatShift/)** in Chrome or Edge to install it and test your buttons.
 
 ![The setup page with several buttons lit at once](docs/img/page.png)
 
-> **Early release (0.9.0).** Tested on a computer against simulated shift registers, and compiled for every board below. It has not been confirmed on real boards yet. Please [say how it goes](https://github.com/GameRiot6408/FlatShift/issues/new).
+> **Early release (0.10.0).** Tested on a computer against simulated wiring, and compiled for every board below. It has not been confirmed on real boards yet. Please [say how it goes](https://github.com/GameRiot6408/FlatShift/issues/new).
+
+## What you can connect
+
+| Control | Wires | What the game sees |
+|---|---|---|
+| Button | A shift register input, or a pin | A button |
+| Rotary encoder | Two | One button tap per click, a different button each way |
+| Rotary switch, up to 12 positions | One per position, or one analog pin with a resistor ladder | A button held per position, a tap per position, or taps up and down |
+| Toggle switch | One | A tap on every flip, or separate buttons for on and off |
+| D-pad, 5-way or funky switch | Four, plus its push button | The D-pad, in 8 directions |
+| Joystick | Two analog pins | Two axes with a centre dead zone |
+| Pot, slider, analog paddle | One analog pin | An axis |
+
+In total: **60 buttons, a D-pad and 8 axes**, from up to 8 shift registers (64 inputs) and 24 controls (10 on a Pro Micro).
+
+To add one, press **Add a control** on the setup page, choose what it is and **move it**. FlatShift finds its wires, its range and its order. Shift register inputs you do not assign stay ordinary buttons.
 
 ## Why it feels quick
 
 - **Hold as many buttons as you like.** All inputs are captured at the same instant and sent together in one report. No ghosting, no missed combinations.
 - **A press is sent on first contact.** The board scans 2,000 times a second. Contact bounce is ignored *after* the press, so it never adds delay, and one button never holds up another.
 - **Quick taps are not lost.** Presses wait in order if the radio is busy.
+- **Moving a pot never holds up a button.** Buttons always go first.
 - **Bluetooth at full speed.** It asks the PC for a 7.5 ms interval, the fastest Bluetooth LE normally allows, and asks again if the PC picks something slower.
 
 ## Why it stays connected
@@ -26,15 +43,15 @@ Firmware that turns a steering wheel button board into a fast, dependable game c
 
 ## Boards
 
-| Board | Connects by | Default pins: MISO, SCK, CS |
-|---|---|---|
-| ESP32-C3 (such as the Super Mini) | Bluetooth | 5, 4, 7 |
-| ESP32-C6 | Bluetooth | 20, 21, 18 |
-| ESP32 | Bluetooth | 19, 18, 5 |
-| ESP32-S3 | USB when plugged into a PC, otherwise Bluetooth | 13, 12, 10 |
-| ESP32-S2 | USB | 13, 12, 10 |
-| Raspberry Pi Pico, Pico 2 | USB | GP16, GP18, GP17 |
-| Pro Micro, Leonardo (ATmega32U4) | USB | 14, 15, 10 |
+| Board | Connects by | Analog pins | Default pins: MISO, SCK, CS |
+|---|---|---|---|
+| ESP32-C3 (such as the Super Mini) | Bluetooth | 0 to 4 | 5, 4, 7 |
+| ESP32-C6 | Bluetooth | 0 to 6 | 20, 21, 18 |
+| ESP32 | Bluetooth | 32 to 36, 39 | 19, 18, 5 |
+| ESP32-S3 | USB when plugged into a PC, otherwise Bluetooth | 1, 2, 4 to 10 | 13, 12, 10 |
+| ESP32-S2 | USB | 1 to 10 | 13, 12, 10 |
+| Raspberry Pi Pico, Pico 2 | USB | GP26 to 28 | GP16, GP18, GP17 |
+| Pro Micro, Leonardo (ATmega32U4) | USB | A0 to A3 (18 to 21), 4, 6, 8, 9, 10 | 14, 15, 10 |
 
 The USB port on the C3 and C6 can only be a serial port. That is fixed in the chip, so no firmware can make them wired controllers. For a wired wheel, the ESP32-S3 is the closest replacement.
 
@@ -58,7 +75,7 @@ Except on the Pro Micro, you never need to know the pins. After installing, hold
 
 ## Pair over Bluetooth
 
-1. If the wheel was paired with other firmware before, **remove it from your PC first**. Windows remembers the old layout and will not connect properly otherwise.
+1. If the wheel was paired before with other firmware, **or with FlatShift 0.9**, **remove it from your PC first**. Windows remembers the old layout and will not connect properly otherwise.
 2. On Windows: Settings, Bluetooth & devices, Add device, Bluetooth, **FlatShift**.
 3. Bind the buttons in your game.
 
@@ -76,6 +93,19 @@ Except on the Pro Micro, you never need to know the pins. After installing, hold
 - Fit a 100 nF capacitor across VCC and GND of every 74HC165. Missing ones are a common cause of random presses.
 - With VCC at 5 V, the chips send 5 V into pins that only tolerate 3.3 V, and may not register the 3.3 V clock reliably.
 
+### Controls
+
+| Control | How |
+|---|---|
+| Button, toggle, encoder, rotary switch, D-pad on **pins** | Between the pin and GND. The board supplies the pull-up. An encoder's or switch's common wire goes to GND. |
+| The same on **shift register inputs** | Like the buttons already there: if your buttons connect the input to GND, so does the common wire. |
+| Pot or joystick | Outer wires to **3V3** and GND, middle wire to an analog pin. On a Pro Micro use VCC. 10 kΩ is a good size. |
+| Rotary switch with resistors | Equal resistors in a row from 3V3 to GND, one position on each joint, the common wire to an analog pin. 1 kΩ each works well. |
+
+- **ESP32-C3 and other ESP32 boards cannot measure all the way to 3.3 V.** The top of a pot's travel can read flat. If yours does, put a resistor between 3V3 and the pot: about 3.3 kΩ for a 10 kΩ pot.
+- **On the ESP32-C3, leave GPIO 2, 8 and 9 for last.** They choose how the chip starts, so a switch that holds one of them to GND at power-on can stop it from booting.
+- Encoders work on shift registers too. Every input is read 2,000 times a second.
+
 ## Trouble?
 
 | What happens | Try |
@@ -85,11 +115,15 @@ Except on the Pro Micro, you never need to know the pins. After installing, hold
 | "Pairing keys no longer match" | Remove FlatShift from the PC, press **Forget paired PCs**, pair again. |
 | The page finds no shift registers | Power, ground, and the MISO wire. |
 | One press counts twice | Raise the contact bounce time. |
+| An encoder needs two clicks, or counts two per click | Change **One click is** on the setup page. |
+| The game misses fast encoder clicks | Raise how long taps last. |
+| Buttons do odd things after updating | Remove FlatShift from the PC and pair again. The controller layout changed in 0.10. |
 
 ## Develop
 
 ```sh
-sh tests/run.sh   # firmware against simulated shift registers (g++)
+sh tests/run.sh   # firmware against simulated wiring (g++)
+node --test tests/*.test.mjs   # recognising controls by moving them
 sh tests/e2e.sh   # the setup page driving the firmware (needs Playwright)
 ```
 

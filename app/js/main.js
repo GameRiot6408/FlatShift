@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { Board, STATUS, reasonText } from './board.js';
+import { Board, PROTOCOL, STATUS, reasonText } from './board.js';
+import { usedButtons } from './controls.js';
+import { createControls } from './controls-view.js';
 import { install } from './installer.js';
 import { SerialLink } from './link.js';
 import { h, setText, toast } from './util.js';
@@ -15,25 +17,30 @@ let lastStatus = -1;
 
 // ---- lamps ----------------------------------------------------------------
 
-let lamps = [];
-let seen = 0;
-function drawLamps(chips) {
-  if (lamps.length === chips * 8) return;
-  seen = 0;
-  lamps = Array.from({ length: chips * 8 }, (_, i) => {
-    const el = h('div', { class: 'lamp' }, h('span', { text: String(i + 1) }));
-    el.style.setProperty('--b', `var(--band-${i >> 3})`);
-    return el;
-  });
-  $('lamps').style.setProperty('--cols', [8, 8, 12, 16][chips - 1]);
-  $('lamps').replaceChildren(...lamps);
+let lamps = new Map(); // button number (from 0) -> element
+let lampKey = '';
+let seen = 0n;
+function drawLamps() {
+  const chips = board.cfg?.chips ?? 3;
+  const numbers = [...usedButtons(chips, board.controls)].sort((a, b) => a - b);
+  const key = numbers.join();
+  if (key === lampKey) return;
+  lampKey = key;
+  seen = 0n;
+  lamps = new Map(numbers.map((n) => {
+    const el = h('div', { class: 'lamp' }, h('span', { text: String(n + 1) }));
+    el.style.setProperty('--b', `var(--band-${(n >> 3) % 4})`);
+    return [n, el];
+  }));
+  $('lamps').style.setProperty('--cols', Math.max(8, Math.min(15, Math.ceil(numbers.length / Math.ceil(numbers.length / 15)))));
+  $('lamps').replaceChildren(...lamps.values());
 }
 function light(buttons) {
   seen |= buttons;
-  lamps.forEach((el, i) => {
-    el.classList.toggle('on', !!(buttons >>> i & 1));
-    el.classList.toggle('seen', !!(seen >>> i & 1));
-  });
+  for (const [n, el] of lamps) {
+    el.classList.toggle('on', !!(buttons >> BigInt(n) & 1n));
+    el.classList.toggle('seen', !!(seen >> BigInt(n) & 1n));
+  }
 }
 
 // ---- what is going on, in words -------------------------------------------
@@ -61,9 +68,10 @@ function describe() {
     return say('Every button, the moment you press it', 'Plug the wheel in with a USB data cable. New board: press Install firmware. Already installed: press Connect.');
   }
   const { live, hello } = board;
+  if (hello.proto !== PROTOCOL) return say('This wheel has different firmware', 'Press Install firmware to bring it up to date. Then remove FlatShift from your PC’s Bluetooth list and pair it again.');
   if (!live) return;
   if (live.status & STATUS.FINDING) {
-    if (!live.dataPins) return say('No shift registers found yet', 'Check that the button board has power and that MISO is connected. This keeps looking by itself.');
+    if (!live.dataPins) return say('No shift registers found yet', 'Check that the button board has power and that MISO is connected. This keeps looking by itself. If you have none, set 74HC165 chips to None below.');
     return say('Hold any button on the wheel', 'One second is enough. That tells FlatShift which pins your button board is wired to.');
   }
   if (live.status & STATUS.FAULT) {
@@ -86,7 +94,7 @@ function facts() {
   if (mode !== 'on' || !live) return;
   const rows = [
     ...fact('Board', `${hello.board}, firmware ${hello.ver}`),
-    ...fact('Wiring', cfg.known ? wiring() : 'Not found yet'),
+    ...fact('Shift registers', !cfg.chips ? 'None' : cfg.known ? wiring() : 'Not found yet'),
   ];
   if (hello.ble && !(live.status & STATUS.USB)) {
     const ms = live.interval * 1.25;
@@ -116,7 +124,7 @@ function select(label, options, value, change) {
 }
 
 function settings() {
-  $('settings').hidden = !(mode === 'on' && board.ready);
+  $('settings').hidden = !usable();
   if ($('settings').hidden) return;
   const { cfg, hello } = board;
   const pins = { ...cfg };
@@ -141,14 +149,15 @@ function settings() {
   $('settings').replaceChildren(...[
     h('h2', { text: 'Settings' }),
     h('p', { text: 'Changes are saved on the board straight away.' }),
-    h('div', { class: 'group row' },
+    cfg.chips > 0 && h('div', { class: 'group row' },
       pinSelect('MISO', 'data'), pinSelect('SCK', 'clk'), pinSelect('CS', 'load'), apply,
       !!hello.canfind && h('button', { class: 'btn', text: 'Find them for me', onclick: () => send('find') })),
     h('div', { class: 'group row' },
-      select('74HC165 chips', [1, 2, 3, 4].map((n) => [n, `${n} (${n * 8} buttons)`]), cfg.chips, (v) => send(`set chips ${v}`)),
+      select('74HC165 chips', [0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, n ? `${n} (${n * 8} inputs)` : 'None']), cfg.chips, (v) => send(`set chips ${v}`)),
       select('Ignore contact bounce for', [...new Set([2, 3, 5, 8, 12, 20, 30, cfg.debounce])].sort((a, b) => a - b).map((n) => [n, `${n} ms`]), cfg.debounce, (v) => send(`set debounce ${v}`)),
+      select('Encoder and switch taps last', [...new Set([10, 15, 20, 30, 50, 80, cfg.tap])].sort((a, b) => a - b).map((n) => [n, `${n} ms`]), cfg.tap, (v) => send(`set tap ${v}`)),
       !!hello.ble && select('Bluetooth strength', [...new Set([-6, 0, 3, 6, 9, cfg.power])].sort((a, b) => a - b).map((n) => [n, `${n} dBm`]), cfg.power, (v) => send(`set power ${v}`))),
-    h('p', { class: 'note', text: 'Raise the bounce time only if one press sometimes counts twice. It never delays a press.' }),
+    h('p', { class: 'note', text: 'Raise the bounce time only if one press sometimes counts twice. It never delays a press. Raise the tap time if a game misses fast clicks.' }),
     h('div', { class: 'group row' },
       !!hello.ble && twice('Forget paired PCs', 'Press again to forget them', () => send('forget')),
       twice('Factory reset', 'Press again to reset', () => send('defaults'))),
@@ -160,33 +169,45 @@ function settings() {
 const send = (line) => link?.write(line);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const usable = () => mode === 'on' && board.ready && board.hello.proto === PROTOCOL;
+const controls = createControls($('controls'), board, (line) => send(line));
+
 function refresh() {
   setText($('connect'), mode === 'on' ? 'Disconnect' : 'Connect');
   $('connect').disabled = mode === 'connecting' || mode === 'installing';
   $('install').disabled = mode === 'connecting' || mode === 'installing';
-  if (mode !== 'on') light(0);
-  drawLamps(board.cfg?.chips ?? 3);
+  drawLamps();
+  if (mode !== 'on') light(0n);
   describe();
   facts();
   settings();
+  controls.refresh(usable());
 }
 
 function receive(line) {
   const what = board.receive(line);
   if (what === 'live') {
-    light(board.live.status & STATUS.FINDING ? 0 : board.live.buttons);
+    light(board.live.buttons);
+    controls.live();
     worstUs = Math.max(worstUs, board.live.loopUs);
     describe();
     if (board.live.status !== lastStatus) {
       lastStatus = board.live.status;
       facts();
+      controls.refresh(usable());
     }
+  } else if (what === 'axes') controls.live();
+  else if (what === 'learn') controls.learn();
+  else if (what === 'control' && mode === 'on') {
+    drawLamps();
+    controls.refresh(usable());
   } else if (what === 'cfg' && mode === 'on') {
-    drawLamps(board.cfg?.chips ?? 3);
+    drawLamps();
     settings();
     facts();
+    controls.refresh(usable());
   } else if (what === 'err') toast(`The board said: ${board.message}`, 'bad');
-  else if (what === 'ok') toast({ set: 'Saved.', find: 'Looking for the pins.', forget: 'Paired PCs forgotten. Remove FlatShift from your PC too, then pair again.', defaults: 'Back to factory settings.' }[board.message] ?? 'Done.', 'good');
+  else if (what === 'ok' && !['learn', 'control'].includes(board.message)) toast({ set: 'Saved.', find: 'Looking for the pins.', forget: 'Paired PCs forgotten. Remove FlatShift from your PC too, then pair again.', defaults: 'Back to factory settings.' }[board.message] ?? 'Done.', 'good');
 }
 
 async function open(port, quiet = false) {
@@ -301,7 +322,7 @@ setInterval(() => {
 function frame() {
   if (mode === 'off') {
     const g = pad();
-    if (g) light(g.buttons.reduce((v, b, i) => (b.pressed && i < 32 ? v | (1 << i) : v), 0) >>> 0);
+    if (g) light(g.buttons.reduce((v, b, i) => (b.pressed ? v | (1n << BigInt(i)) : v), 0n));
     describe();
   }
   requestAnimationFrame(frame);
