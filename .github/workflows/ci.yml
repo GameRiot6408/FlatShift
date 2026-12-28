@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Firmware against simulated shift registers
+        run: sh tests/run.sh
+      - name: Web page
+        if: hashFiles('tests/app.e2e.mjs') != ''
+        run: |
+          npm install --no-save playwright@1
+          npx playwright install --with-deps chromium
+          sh tests/e2e.sh
+
+  firmware:
+    name: build ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: esp32c3, core: 'esp32:esp32', fqbn: 'esp32:esp32:esp32c3:CDCOnBoot=cdc', ext: merged.bin, ble: true }
+          - { name: esp32c6, core: 'esp32:esp32', fqbn: 'esp32:esp32:esp32c6:CDCOnBoot=cdc', ext: merged.bin, ble: true }
+          - { name: esp32, core: 'esp32:esp32', fqbn: 'esp32:esp32:esp32', ext: merged.bin, ble: true }
+          - { name: esp32s3, core: 'esp32:esp32', fqbn: 'esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc', ext: merged.bin, ble: true }
+          - { name: esp32s2, core: 'esp32:esp32', fqbn: 'esp32:esp32:esp32s2:CDCOnBoot=cdc', ext: merged.bin }
+          - { name: rp2040, core: 'rp2040:rp2040', fqbn: 'rp2040:rp2040:rpipico:usbstack=tinyusb', ext: uf2 }
+          - { name: rp2350, core: 'rp2040:rp2040', fqbn: 'rp2040:rp2040:rpipico2:usbstack=tinyusb', ext: uf2 }
+          - { name: atmega32u4-16mhz, core: 'arduino:avr', fqbn: 'arduino:avr:leonardo', ext: hex }
+          - { name: atmega32u4-8mhz, core: 'arduino:avr', fqbn: 'arduino:avr:leonardo', fcpu: 8000000L, ext: hex }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install the board package
+        env:
+          CORE: ${{ matrix.core }}
+          BLE: ${{ matrix.ble }}
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli config add board_manager.additional_urls https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+          arduino-cli core update-index
+          arduino-cli core install "$CORE"
+          if [ "$BLE" = true ]; then arduino-cli lib install NimBLE-Arduino@2.6.1; fi
+      - name: Compile
+        env:
+          FQBN: ${{ matrix.fqbn }}
+          FCPU: ${{ matrix.fcpu }}
+          NAME: ${{ matrix.name }}
+          EXT: ${{ matrix.ext }}
+        run: |
+          props=()
+          case "$FQBN" in arduino:avr:*) props+=(--build-property 'build.usb_product="FlatShift Wheel"') ;; esac
+          if [ -n "$FCPU" ]; then props+=(--build-property "build.f_cpu=$FCPU"); fi
+          arduino-cli compile --warnings default --fqbn "$FQBN" "${props[@]}" --output-dir out firmware/FlatShift
+          mkdir dist
+          cp "out/FlatShift.ino.$EXT" "dist/flatshift-$NAME.${EXT#merged.}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.name }}
+          path: dist/
