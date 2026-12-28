@@ -1,0 +1,6 @@
+Windows Registry Editor Version 5.00
+
+; Shows the wheel as "FlatShift Wheel" in Windows and in games, for this user.
+[HKEY_CURRENT_USER\System\CurrentControlSet\Control\MediaProperties\PrivateProperties\Joystick\OEM\VID_02E5&PID_F165]
+"OEMName"="FlatShift Wheel"
+

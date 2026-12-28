@@ -114,6 +114,7 @@ Except on the Pro Micro, you never need to know the pins. After installing, hold
 | "Power dipped too low" | A stronger supply or battery, and a 100 µF capacitor across the board's 5V and GND. |
 | "Pairing keys no longer match" | Remove FlatShift from the PC, press **Forget paired PCs**, pair again. |
 | The page finds no shift registers | Power, ground, and the MISO wire. |
+| Windows or a game calls it "8 axis 60 button device" | Windows cannot read the name of a Bluetooth LE controller. Open [flatshift-name.reg](https://gameriot6408.github.io/FlatShift/flatshift-name.reg) once to name it. Over USB the name shows by itself. |
 | One press counts twice | Raise the contact bounce time. |
 | An encoder needs two clicks, or counts two per click | Change **One click is** on the setup page. |
 | The game misses fast encoder clicks | Raise how long taps last. |
