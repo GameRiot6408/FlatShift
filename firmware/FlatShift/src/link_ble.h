@@ -105,12 +105,15 @@ class BleLink : public NimBLEServerCallbacks, public NimBLECharacteristicCallbac
   void onConnect(NimBLEServer*, NimBLEConnInfo& info) override {
     handle_ = info.getConnHandle();
     interval_ = info.getConnInterval();
-    encrypted_ = subscribed_ = false;
+    encrypted_ = false;
+    subscribed_ = false;
     fresh_ = true;
     connected_ = true;
   }
   void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int reason) override {
-    connected_ = encrypted_ = subscribed_ = false;
+    connected_ = false;
+    encrypted_ = false;
+    subscribed_ = false;
     reason_ = (uint16_t)reason;
     drops_ = (uint16_t)(drops_ + 1);
   }
