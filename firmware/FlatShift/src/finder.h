@@ -7,7 +7,7 @@
 // wrong clock changes no bits or all of them, and a wrong load never changes.
 #pragma once
 
-#include "chain.h"
+#include "controls.h"
 
 #if FS_CAN_FIND
 
@@ -20,20 +20,25 @@ class Finder {
   bool active() const { return cells_ != nullptr; }
   uint8_t dataCandidates() const { return dataCount_; }
 
-  void start() {
+  // Pins that controls already use are left alone.
+  void start(const Control* controls) {
     stop();
+    controls_ = controls;
+    pinCount_ = 0;
+    for (uint8_t i = 0; i < sizeof(PINS); i++)
+      if (pinFree(PINS[i])) pins_[pinCount_++] = PINS[i];
     outCount_ = dataCount_ = 0;
     steps_ = 0;
     rechecks_ = 0;
-    for (uint8_t i = 0; i < sizeof(PINS); i++) {
-      const uint8_t p = PINS[i];
+    for (uint8_t i = 0; i < pinCount_; i++) {
+      const uint8_t p = pins_[i];
       halClaim(p);
       halInput(p, PULL_UP);
     }
     delayMicroseconds(50);
     held_ = 0;
-    for (uint8_t i = 0; i < sizeof(PINS); i++) {
-      const uint8_t p = PINS[i];
+    for (uint8_t i = 0; i < pinCount_; i++) {
+      const uint8_t p = pins_[i];
       bool level = false;
       const bool held = halDriven(p, level);
       if (held) held_++;
@@ -53,7 +58,7 @@ class Finder {
     if (!cells_) return;
     free(cells_);
     cells_ = nullptr;
-    for (uint8_t i = 0; i < sizeof(PINS); i++) halInput(PINS[i], PULL_UP);
+    for (uint8_t i = 0; i < pinCount_; i++) halInput(pins_[i], PULL_UP);
   }
 
   // Does a little work. Returns true once the pins are known.
@@ -63,7 +68,7 @@ class Finder {
     if (++steps_ >= RECHECK_STEPS) {
       steps_ = 0;
       // Also every 10 s, in case a button moved while learning the idle state.
-      if (heldPins() != held_ || ++rechecks_ >= 10) start();
+      if (heldPins() != held_ || ++rechecks_ >= 10) start(controls_);
       return false;
     }
     if (!dataCount_) return false;
@@ -77,21 +82,27 @@ class Finder {
   }
 
  private:
-  static const uint8_t MAX_DATA = 4;
-  static const uint8_t PAIRS_PER_STEP = 4;
+  static const uint8_t MAX_DATA = 8;
+  static const uint8_t PAIRS_PER_STEP = 2;
   static const uint8_t BASE_PASSES = 8;
   static const uint8_t CONFIRM = 3;
   static const uint16_t RECHECK_STEPS = 2000;  // about a second
 
   struct Cell {
-    uint32_t base;
-    uint32_t noisy;
+    uint64_t base;
+    uint64_t noisy;
   };
+
+  bool pinFree(uint8_t p) const {
+    for (uint8_t i = 0; i < MAX_CONTROLS; i++)
+      if (usesPin(controls_[i], p)) return false;
+    return true;
+  }
 
   uint8_t heldPins() const {
     uint8_t n = 0;
     bool level;
-    for (uint8_t i = 0; i < sizeof(PINS); i++) n += halDriven(PINS[i], level);
+    for (uint8_t i = 0; i < pinCount_; i++) n += halDriven(pins_[i], level);
     return n;
   }
 
@@ -108,7 +119,7 @@ class Finder {
     pairPins(pair, clk, load);
     halOutput(load, true);
     halOutput(clk, false);
-    uint32_t v[MAX_DATA];
+    uint64_t v[MAX_DATA];
     // The first read empties whatever other combinations left in the chain.
     readAll(clk, load, v);
     readAll(clk, load, v);
@@ -123,23 +134,23 @@ class Finder {
       } else if (pass_ < BASE_PASSES) {
         c.noisy |= v[d] ^ c.base;
       } else {
-        const uint32_t diff = (v[d] ^ c.base) & ~c.noisy;
-        if (countBits(diff) != 1) continue;
+        const uint64_t diff = (v[d] ^ c.base) & ~c.noisy;
+        if (!diff || (diff & (diff - 1))) continue;  // exactly one bit
         hits_++;
         hit_ = {pair, d, diff, v[d]};
       }
     }
   }
 
-  void readAll(uint8_t clk, uint8_t load, uint32_t* v) {
+  void readAll(uint8_t clk, uint8_t load, uint64_t* v) {
     halWrite(load, false);
     halPause();
     halWrite(load, true);
     halPause();
     for (uint8_t d = 0; d < dataCount_; d++) v[d] = 0;
-    for (uint8_t i = 0; i < 32; i++) {
+    for (uint8_t i = 0; i < MAX_CHIPS * 8; i++) {
       for (uint8_t d = 0; d < dataCount_; d++)
-        if (halRead(data_[d])) v[d] |= 1UL << i;
+        if (halRead(data_[d])) v[d] |= 1ULL << i;
       halWrite(clk, true);
       halPause();
       halWrite(clk, false);
@@ -168,7 +179,7 @@ class Finder {
 
   // Past the last chip the chain repeats one level. When that is the "pressed"
   // level, those chips do not exist. Otherwise it cannot be told, so assume 3.
-  static uint8_t chipCount(uint32_t value, uint32_t bit, uint32_t noisy) {
+  static uint8_t chipCount(uint64_t value, uint64_t bit, uint64_t noisy) {
     uint8_t used = 0;
     while (!(bit >> (used * 8) & 0xFF)) used++;
     const uint8_t others = (uint8_t)((value & ~bit) >> (used * 8));
@@ -180,17 +191,20 @@ class Finder {
       if (byte != pressed && !(uint8_t)(noisy >> shift)) break;
       chips--;
     }
-    if (chips == MAX_CHIPS && used < 3) chips = 3;
+    if (chips == MAX_CHIPS) chips = used < 3 ? 3 : (uint8_t)(used + 1);
     return chips;
   }
 
   struct Hit {
     uint16_t pair;
     uint8_t data;
-    uint32_t bit;
-    uint32_t value;
+    uint64_t bit;
+    uint64_t value;
   };
 
+  const Control* controls_ = nullptr;
+  uint8_t pins_[sizeof(PINS)];
+  uint8_t pinCount_ = 0;
   uint8_t out_[sizeof(PINS)];
   uint8_t data_[MAX_DATA];
   uint8_t outCount_ = 0;

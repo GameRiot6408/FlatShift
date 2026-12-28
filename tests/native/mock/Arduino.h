@@ -29,7 +29,7 @@ namespace sim {
 
 inline uint64_t nowUs = 0;
 
-// Up to four 74HC165 chips on one data, clock and load line, seen through the
+// Up to eight 74HC165 chips on one data, clock and load line, seen through the
 // microcontroller's pins, including pulls and unconnected pins.
 struct Board {
   int data = 5, clk = 4, load = 7;
@@ -38,16 +38,16 @@ struct Board {
   bool ser = false;       // level fed into the end of the chain
   bool powered = true;
   bool dataWire = true;
-  uint32_t pressed = 0;  // bit 0 = first bit out
-  std::function<uint32_t()> noise = [] { return 0u; };  // inputs flipped at a latch
+  uint64_t pressed = 0;  // bit 0 = first bit out
+  std::function<uint64_t()> noise = [] { return 0ull; };  // inputs flipped at a latch
   uint32_t latches = 0;
 
-  uint32_t reg = 0;
+  uint64_t reg = 0;
   bool clkNow = false, loadNow = true;
 
-  uint32_t inputs() const {
-    const uint32_t used = chips >= 4 ? 0xFFFFFFFFu : (1u << (chips * 8)) - 1;
-    return (activeLow ? ~pressed : pressed) & used;
+  uint64_t used() const { return chips >= 8 ? ~0ull : (1ull << (chips * 8)) - 1; }
+  uint64_t inputs() const {
+    return (activeLow ? ~pressed : pressed) & used();
   }
   bool out() const { return reg & 1; }
 };
@@ -59,6 +59,9 @@ struct Pin {
 
 inline Board board;
 inline Pin pins[64];
+inline bool grounded[64];  // a closed switch to ground
+inline int pot[64];        // a voltage on the pin 0..4095, or -1
+inline std::function<int()> hiss = [] { return 0; };  // analog noise
 inline uint32_t fights = 0;  // two outputs driving one wire to different levels
 
 inline bool net(int p) {
@@ -73,19 +76,27 @@ inline void settle() {
     b.latches++;
     b.reg = b.inputs() ^ b.noise();
     // Past the last chip comes whatever is wired to the serial input.
-    if (b.chips < 4 && b.ser) b.reg |= ~((1u << (b.chips * 8)) - 1);
+    if (b.ser) b.reg |= ~b.used();
   }
-  if (load && clk && !b.clkNow) b.reg = (b.reg >> 1) | (b.ser ? 0x80000000u : 0);
-  if (!load) b.reg = (b.reg & ~1u) | (b.reg & 1u);
+  if (load && clk && !b.clkNow) b.reg = (b.reg >> 1) | (b.ser ? 1ull << 63 : 0);
   b.loadNow = load;
   b.clkNow = clk;
   if (b.dataWire && pins[b.data].isOut && pins[b.data].lvl != b.out()) fights++;
+}
+inline int analog(int p) {
+  nowUs += 60;
+  if (grounded[p]) return 0;
+  if (pot[p] < 0) return pins[p].pull == 1 ? 4095 : 1300;  // floating
+  const int v = pot[p] + hiss();
+  return v < 0 ? 0 : v > 4095 ? 4095 : v;
 }
 inline void input(int p, int pull) { pins[p].isOut = false; pins[p].pull = pull; settle(); }
 inline void output(int p, bool v) { pins[p].lvl = v; pins[p].isOut = true; settle(); }
 inline void write(int p, bool v) { pins[p].lvl = v; settle(); }
 inline bool level(int p) {
   if (p == board.data && board.powered && board.dataWire) return board.out();
+  if (grounded[p]) return false;
+  if (pot[p] >= 0) return pot[p] > 2048;
   if (p == 8 || p == 9) return !pins[p].isOut || pins[p].lvl;  // pull-ups fitted on the board
   return net(p);
 }

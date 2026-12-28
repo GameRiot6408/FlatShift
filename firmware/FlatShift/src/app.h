@@ -6,7 +6,6 @@
 #include <stdlib.h>
 
 #include "config.h"
-#include "debounce.h"
 #include "finder.h"
 #include "link_ble.h"
 #include "link_usb.h"
@@ -35,16 +34,20 @@ enum : uint8_t {
 struct HostLink {
   bool up = true;
   uint32_t refuse = 0;  // refuse this many sends
-  std::vector<uint32_t> got;
+  std::vector<uint32_t> got;  // buttons 1 to 32
+  std::vector<Report> reports;
   void begin() {}
   void poll() {}
   bool ready() { return up; }
-  bool send(uint32_t v) {
+  bool send(const Report& r) {
     if (refuse) {
       refuse--;
       return false;
     }
+    uint32_t v;
+    memcpy(&v, r.bytes, 4);
     got.push_back(v);
+    reports.push_back(r);
     return true;
   }
 };
@@ -61,6 +64,9 @@ class App {
 #endif
     Serial.begin(115200);
     loadConfig(cfg_);
+    now_.clear();
+    queued_.clear();
+    touched_.clear();
     startScanning();
 #if FS_HAS_BLE && FS_HAS_USB
     // Plugged into a PC: stay wired. Otherwise use Bluetooth.
@@ -99,9 +105,10 @@ class App {
 
     if (!cfg_.pinsKnown)
       find();
-    else
-      scan(nowUs, nowMs);
-    deliver();
+    else if (cfg_.chips)
+      scan(nowMs);
+    process(nowMs);
+    deliver(nowMs);
 #if FS_HAS_BLE
     if (bleOn_) ble_.poll(nowMs);
 #endif
@@ -115,33 +122,45 @@ class App {
 
   // Read-only access for the tests.
   const Config& config() const { return cfg_; }
-  uint32_t buttons() const { return debouncer_.state(); }
+  const Buttons& buttons() const { return now_; }
+  const uint16_t* axes() const { return controls_.axes; }
   bool fault() const { return fault_; }
 #if defined(FS_PLATFORM_HOST)
   HostLink host;
 #endif
 
  private:
+  static const uint16_t NO_READING = 0xFFFF;
+
   void startScanning() {
     debouncer_.reset();
+    raw_.clear();
+    before_.clear();
     fault_ = false;
     misses_ = 0;
-    push(0);
+    learning_ = false;
+    settled_ = false;
 #if FS_CAN_FIND
     finder_.stop();
-    if (!cfg_.pinsKnown) {
-      finder_.start();
-      return;
-    }
 #endif
-    chain_.begin(cfg_.pins, cfg_.chips);
+    for (uint8_t i = 0; i < sizeof(PINS); i++) {  // let go of what was used before
+      halClaim(PINS[i]);
+      halInput(PINS[i], PULL_UP);
+    }
+#if FS_CAN_FIND
+    if (!cfg_.pinsKnown)
+      finder_.start(cfg_.controls);
+    else
+#endif
+      chain_.begin(cfg_.pins, cfg_.chips);
+    controls_.begin(cfg_.controls);
   }
 
   void find() {
 #if FS_CAN_FIND
     Pins pins;
     uint8_t chips;
-    if (!finder_.active()) return finder_.start();
+    if (!finder_.active()) return finder_.start(cfg_.controls);
     if (!finder_.step(pins, chips)) return;
     cfg_.pins = pins;
     cfg_.chips = chips;
@@ -154,7 +173,7 @@ class App {
 #endif
   }
 
-  void scan(uint32_t nowUs, uint32_t nowMs) {
+  void scan(uint32_t nowMs) {
     if (nowMs - aliveMs_ >= 250) {
       aliveMs_ = nowMs;
       if (chain_.alive()) {
@@ -167,15 +186,75 @@ class App {
         fault_ = true;  // a loose wire must not press random buttons
       }
     }
-    raw_ = chain_.scan();
-    // Missed answers make the reading suspect, so hold the last state.
-    if (misses_ && !fault_) return;
-    if (debouncer_.update(fault_ ? 0 : raw_, nowUs, cfg_.debounceMs * 1000UL)) push(debouncer_.state());
+    const uint8_t* v = chain_.scan();
+    if (fault_)
+      memset(raw_.b, 0, MAX_CHIPS);
+    else if (!misses_)  // missed answers make the reading suspect: hold the last one
+      memcpy(raw_.b, v, cfg_.chips);
+  }
+
+  void process(uint32_t nowMs) {
+    controls_.readPins(raw_);
+    if (settled_)
+      for (uint8_t k = 0; k < sizeof(raw_.b); k++) touched_.b[k] |= raw_.b[k] ^ before_.b[k];
+    settled_ = true;
+    before_ = raw_;
+    debouncer_.update(raw_, nowMs, cfg_.debounceMs);
+    if (learning_)
+      learn();
+    else
+      controls_.readAnalog((uint16_t)nowMs);
+    controls_.update(raw_, debouncer_.state(), (uint16_t)nowMs, cfg_.tapMs, now_);
+    if (!(now_ == queued_)) {
+      queued_ = now_;
+      outbox_.push(now_);
+    }
+  }
+
+  // ---- learning: watch the free pins while someone moves a new control -----
+
+  void learnStart() {
+    learning_ = true;
+    learnLow_ = learnTouched_ = 0;
+    for (uint8_t i = 0; i < sizeof(PINS); i++)
+      if (pinFree(PINS[i]) && !pinAnalog(PINS[i])) halInput(PINS[i], PULL_UP);
+    // With a pull-up, an open pin reads high, a closed switch reads zero and a
+    // pot reads something in between.
+    for (uint8_t i = 0; i < sizeof(ADC_PINS); i++) {
+      learnAnalog_[i] = NO_READING;
+      if (pinFree(ADC_PINS[i])) halAnalogBegin(ADC_PINS[i], true);
+    }
+    touched_.clear();
+  }
+
+  void learn() {
+    uint32_t low = learnLow_;
+    for (uint8_t i = 0; i < sizeof(PINS); i++) {
+      const uint8_t p = PINS[i];
+      if (pinAnalog(p) || !pinFree(p)) continue;
+      const uint32_t mask = 1UL << i;
+      low = halRead(p) ? low & ~mask : low | mask;
+    }
+    learnNext_ = (uint8_t)((learnNext_ + 1) % sizeof(ADC_PINS));
+    const uint8_t p = ADC_PINS[learnNext_];
+    if (pinFree(p)) {
+      const uint16_t v = halAnalogRead(p);
+      learnAnalog_[learnNext_] = v;
+      for (uint8_t i = 0; i < sizeof(PINS); i++)
+        if (PINS[i] == p) low = v < 400 ? low | 1UL << i : low & ~(1UL << i);
+    }
+    learnTouched_ |= low ^ learnLow_;
+    learnLow_ = low;
+  }
+
+  bool pinFree(uint8_t p) const {
+    if (cfg_.chips && (p == cfg_.pins.data || p == cfg_.pins.clk || p == cfg_.pins.load)) return false;
+    for (uint8_t i = 0; i < MAX_CONTROLS; i++)
+      if (usesPin(cfg_.controls[i], p)) return false;
+    return true;
   }
 
   // ---- to the PC ----------------------------------------------------------
-
-  void push(uint32_t v) { outbox_.push(v); }
 
   enum Route : uint8_t { ROUTE_NONE, ROUTE_USB, ROUTE_BLE };
 
@@ -192,8 +271,9 @@ class App {
     return ROUTE_NONE;
   }
 
-  bool sendOn(Route r, uint32_t v) {
+  bool sendOn(Route r, const Report& v) {
 #if defined(FS_PLATFORM_HOST)
+    (void)r;
     return host.send(v);
 #endif
 #if FS_HAS_USB
@@ -206,38 +286,71 @@ class App {
     return false;
   }
 
-  void deliver() {
+  // Axis movement alone waits its turn, so that a wobbling pot can never fill
+  // the radio queue and hold up a button.
+  uint8_t axisGapMs(Route r) const {
+#if FS_HAS_BLE
+    if (r == ROUTE_BLE) return (uint8_t)(ble_.interval() > 100 ? 125 : (ble_.interval() * 5 + 3) / 4);
+#endif
+    (void)r;
+    return 1;
+  }
+
+  void deliver(uint32_t nowMs) {
     const Route now = route();
     if (now != route_) {
 #if FS_HAS_BLE && FS_HAS_USB
       // Moving to the cable: let go of everything on the Bluetooth side.
-      if (route_ == ROUTE_BLE && ble_.ready()) ble_.send(0);
+      if (route_ == ROUTE_BLE && ble_.ready()) ble_.send(idleReport());
 #endif
       route_ = now;
       outbox_.clear();
-      push(debouncer_.state());  // a new listener gets the present, not the past
+      outbox_.push(now_);  // a new listener gets the present, not the past
     }
 #if FS_HAS_BLE && FS_HAS_USB
     if (now == ROUTE_NONE && !bleOn_) startBle();  // the cable was pulled
 #endif
     if (now == ROUTE_NONE) return;
+    Report r;
     while (!outbox_.empty()) {
-      if (!sendOn(now, outbox_.front())) return;  // busy: try again next scan
+      r.pack(outbox_.front(), controls_.axes);
+      if (!sendOn(now, r)) return;  // busy: try again next scan
       outbox_.pop();
-      sent_++;
+      sentAxes(nowMs);
     }
+    if (nowMs - axesMs_ < axisGapMs(now) || !memcmp(axesSent_, controls_.axes, sizeof(axesSent_))) return;
+    r.pack(now_, controls_.axes);
+    if (sendOn(now, r)) sentAxes(nowMs);
+  }
+
+  void sentAxes(uint32_t nowMs) {
+    memcpy(axesSent_, controls_.axes, sizeof(axesSent_));
+    axesMs_ = nowMs;
+    sent_++;
+  }
+
+  static Report idleReport() {
+    Buttons none;
+    none.clear();
+    uint16_t middle[AXES];
+    for (uint8_t i = 0; i < AXES; i++) middle[i] = AXIS_MID;
+    Report r;
+    r.pack(none, middle);
+    return r;
   }
 
 #if FS_HAS_BLE
   void startBle() {
-    ble_.begin(cfg_.power);
+    ble_.begin(cfg_.power, idleReport());
     bleOn_ = true;
   }
 #endif
 
   // ---- serial -------------------------------------------------------------
 
-  enum : uint8_t { SHOW_HELLO = 1, SHOW_CONFIG = 2 };
+  // Bits from SHOW_CONTROL up: one per control.
+  enum : uint32_t { SHOW_HELLO = 1, SHOW_CONFIG = 2, SHOW_CONTROL = 4 };
+  static const uint32_t SHOW_ALL = (SHOW_CONTROL << MAX_CONTROLS) - 1;
 
   void readSerial(uint32_t nowMs) {
     for (uint8_t budget = 32; budget && Serial.available() > 0; budget--) {
@@ -271,7 +384,7 @@ class App {
     if (!t) return false;
     char* end;
     out = strtol(t, &end, 10);
-    return !*end && end != t && out >= -1000 && out <= 1000;
+    return !*end && end != t && out >= -9999 && out <= 9999;
   }
 
   void reply(const __FlashStringHelper* type, const __FlashStringHelper* key, const __FlashStringHelper* value) {
@@ -296,14 +409,22 @@ class App {
     } else if (!strcmp_P(cmd, PSTR("?"))) {
       tx_.clear();
       tx_.print('\n');
-      pending_ = SHOW_HELLO | SHOW_CONFIG;
+      pending_ = SHOW_ALL;
     } else if (!strcmp_P(cmd, PSTR("stream"))) {
       if (!number(p, v) || v < 0 || v > 100) return error(F("stream 0..100"));
       streamHz_ = (uint8_t)v;
     } else if (!strcmp_P(cmd, PSTR("set"))) {
       commandSet(p);
+    } else if (!strcmp_P(cmd, PSTR("control"))) {
+      commandControl(p);
+    } else if (!strcmp_P(cmd, PSTR("learn"))) {
+      if (!number(p, v) || v < 0 || v > 1) return error(F("learn 0|1"));
+      startScanning();
+      if (v) learnStart();
+      done(F("learn"));
     } else if (!strcmp_P(cmd, PSTR("find"))) {
 #if FS_CAN_FIND
+      if (!cfg_.chips) cfg_.chips = 3;
       cfg_.pinsKnown = 0;  // the old pins stay saved until new ones are found
       startScanning();
       pending_ |= SHOW_CONFIG;
@@ -315,7 +436,7 @@ class App {
       defaultConfig(cfg_);
       saveConfig(cfg_);
       startScanning();
-      pending_ |= SHOW_CONFIG;
+      pending_ = SHOW_ALL & ~SHOW_HELLO;
       done(F("defaults"));
     } else if (!strcmp_P(cmd, PSTR("forget"))) {
 #if FS_HAS_BLE
@@ -323,7 +444,7 @@ class App {
 #endif
       done(F("forget"));
     } else {
-      error(F("try: ? stream set find defaults forget"));
+      error(F("try: ? stream set control learn find defaults forget"));
     }
   }
 
@@ -335,36 +456,86 @@ class App {
       long clk, load;
       if (!number(p, clk) || !number(p, load)) return error(F("set pins <data> <clk> <load>"));
       if (v < 0 || clk < 0 || load < 0 || v > 255 || clk > 255 || load > 255) return error(F("not a usable pin"));
-      Config c = cfg_;
-      c.pins.data = (uint8_t)v;
-      c.pins.clk = (uint8_t)clk;
-      c.pins.load = (uint8_t)load;
-      c.pinsKnown = 1;
-      return apply(c, true);
+      const Pins old = cfg_.pins;
+      const uint8_t known = cfg_.pinsKnown;
+      cfg_.pins = {(uint8_t)v, (uint8_t)clk, (uint8_t)load};
+      cfg_.pinsKnown = 1;
+      if (!configFits()) {
+        cfg_.pins = old;
+        cfg_.pinsKnown = known;
+        return error(F("not a usable pin"));
+      }
+      return applied(true);
     }
-    if (v < -100 || v > 100) return error(F("value out of range"));
-    Config c = cfg_;
-    if (!strcmp_P(key, PSTR("chips"))) {
-      if (v < 0) return error(F("value out of range"));
-      c.chips = (uint8_t)v;
-      return apply(c, true);
-    } else if (!strcmp_P(key, PSTR("debounce"))) {
-      if (v < 0) return error(F("value out of range"));
-      c.debounceMs = (uint8_t)v;
-    } else if (!strcmp_P(key, PSTR("power"))) {
-      c.power = (int8_t)v;
-    } else {
-      return error(F("unknown setting"));
+    // Change one setting in place, and put it back if it does not fit.
+    int8_t* power = &cfg_.power;
+    uint8_t* target = !strcmp_P(key, PSTR("chips"))      ? &cfg_.chips
+                      : !strcmp_P(key, PSTR("debounce")) ? &cfg_.debounceMs
+                      : !strcmp_P(key, PSTR("tap"))      ? &cfg_.tapMs
+                      : !strcmp_P(key, PSTR("power"))    ? reinterpret_cast<uint8_t*>(power)
+                                                         : nullptr;
+    if (!target) return error(F("unknown setting"));
+    if (v < (target == reinterpret_cast<uint8_t*>(power) ? -100 : 0) || v > 250) return error(F("value out of range"));
+    const uint8_t old = *target;
+    const uint8_t known = cfg_.pinsKnown;
+    *target = (uint8_t)v;
+    // Without shift registers there is nothing to look for, and with new ones
+    // the pins have to be found.
+    if (target == &cfg_.chips && !v) cfg_.pinsKnown = 1;
+    if (target == &cfg_.chips && v && !old && FS_CAN_FIND) cfg_.pinsKnown = 0;
+    if (!configFits()) {
+      *target = old;
+      cfg_.pinsKnown = known;
+      return error(F("value out of range"));
     }
-    apply(c, false);
+#if FS_HAS_BLE
+    if (bleOn_) ble_.setPower(cfg_.power);
+#endif
+    applied(target == &cfg_.chips);
   }
 
-  void apply(const Config& c, bool rescan) {
-    if (!settingsValid(c)) return error(F("value out of range"));
-#if FS_HAS_BLE
-    if (bleOn_ && c.power != cfg_.power) ble_.setPower(c.power);
-#endif
-    cfg_ = c;
+  bool configFits() const {
+    if (!settingsValid(cfg_)) return false;
+    for (uint8_t i = 0; i < MAX_CONTROLS; i++)
+      if (!controlFits(cfg_, i, cfg_.controls[i])) return false;
+    return true;
+  }
+
+  // control <slot> <type> <out> <option> <deadzone> <lo> <mid> <hi> <src...>
+  // control <slot> 0   removes it
+  void commandControl(char*& p) {
+    long slot, f[7] = {0, 0, 0, 0, 0, 0, 0};
+    if (!number(p, slot) || slot < 0 || slot >= MAX_CONTROLS || !number(p, f[0])) return error(F("bad control"));
+    Control c;
+    memset(&c, 0, sizeof(c));
+    memset(c.src, NONE, sizeof(c.src));
+    if (f[0]) {
+      for (uint8_t i = 1; i < 7; i++)
+        if (!number(p, f[i])) return error(F("bad control"));
+      for (uint8_t i = 0; i < 4; i++)
+        if (f[i] < 0 || f[i] > 255) return error(F("bad control"));
+      for (uint8_t i = 4; i < 7; i++)
+        if (f[i] < 0) return error(F("bad control"));
+      long v;
+      for (uint8_t i = 0; number(p, v); i++) {
+        if (i >= MAX_POSITIONS || v < 0 || v >= NONE) return error(F("bad control"));
+        c.src[i] = (uint8_t)v;
+      }
+      c.type = (uint8_t)f[0];
+      c.out = (uint8_t)f[1];
+      c.option = (uint8_t)f[2];
+      c.deadzone = (uint8_t)f[3];
+      c.lo = (uint16_t)f[4];
+      c.mid = (uint16_t)f[5];
+      c.hi = (uint16_t)f[6];
+    }
+    if (!controlFits(cfg_, (uint8_t)slot, c)) return error(F("that does not fit: check the wires and buttons"));
+    cfg_.controls[slot] = c;
+    pending_ |= SHOW_CONTROL << slot;
+    applied(true);
+  }
+
+  void applied(bool rescan) {
     saveConfig(cfg_);
     if (rescan) startScanning();
     pending_ |= SHOW_CONFIG;
@@ -381,7 +552,7 @@ class App {
   void dump() {
     if (!pending_ || tx_.space() < 320) return;
     if (pending_ & SHOW_HELLO) {
-      pending_ &= (uint8_t)~SHOW_HELLO;
+      pending_ &= ~SHOW_HELLO;
       tx_.print(F("{\"t\":\"hello\",\"fw\":\"FlatShift\",\"ver\":\"" FLATSHIFT_VERSION "\",\"board\":\"" FS_BOARD_NAME
                   "\",\"prefix\":\"" FS_PIN_PREFIX "\",\"boot\":\""));
       tx_.print(bootReason());
@@ -390,15 +561,14 @@ class App {
       field(F("ble"), FS_HAS_BLE);
       field(F("usb"), FS_HAS_USB);
       field(F("canfind"), FS_CAN_FIND);
-      tx_.print(F(",\"pins\":["));
-      for (uint8_t i = 0; i < sizeof(PINS); i++) {
-        if (i) tx_.print(',');
-        tx_.print(PINS[i]);
-      }
-      tx_.print(F("]}\n"));
+      field(F("controls"), MAX_CONTROLS);
+      list(F("pins"), PINS, sizeof(PINS));
+      list(F("adc"), ADC_PINS, sizeof(ADC_PINS));
+      tx_.print(F("}\n"));
       return;
     }
-    pending_ = 0;
+    if (!(pending_ & SHOW_CONFIG)) return dumpControl();
+    pending_ &= ~SHOW_CONFIG;
     tx_.print(F("{\"t\":\"cfg\""));
     field(F("known"), cfg_.pinsKnown);
     field(F("data"), cfg_.pins.data);
@@ -407,7 +577,39 @@ class App {
     field(F("chips"), cfg_.chips);
     field(F("debounce"), cfg_.debounceMs);
     field(F("power"), cfg_.power);
+    field(F("tap"), cfg_.tapMs);
     tx_.print(F("}\n"));
+  }
+
+  void dumpControl() {
+    uint8_t i = 0;
+    while (!(pending_ & (SHOW_CONTROL << i))) i++;
+    pending_ &= ~(SHOW_CONTROL << i);
+    const Control& c = cfg_.controls[i];
+    tx_.print(F("{\"t\":\"control\""));
+    field(F("i"), i);
+    field(F("type"), c.type);
+    if (c.type) {
+      field(F("out"), c.out);
+      field(F("option"), c.option);
+      field(F("deadzone"), c.deadzone);
+      field(F("lo"), c.lo);
+      field(F("mid"), c.mid);
+      field(F("hi"), c.hi);
+      list(F("src"), c.src, c.sources());
+    }
+    tx_.print(F("}\n"));
+  }
+
+  void list(const __FlashStringHelper* name, const uint8_t* values, uint8_t count) {
+    tx_.print(F(",\""));
+    tx_.print(name);
+    tx_.print(F("\":["));
+    for (uint8_t i = 0; i < count; i++) {
+      if (i) tx_.print(',');
+      tx_.print(values[i]);
+    }
+    tx_.print(']');
   }
 
   static const __FlashStringHelper* bootReason() {
@@ -424,14 +626,15 @@ class App {
     return F("normal");
   }
 
-  // "s <status> <buttons> <raw> <interval> <sent> <drops> <reason> <loop us> <seconds up> <data pins>" in hex
+  // Status lines, all in hex: see docs/protocol.md.
   void stream(uint32_t nowMs) {
     if (!streamHz_) return;
     if (nowMs - lastRxMs_ > 5000) {
       streamHz_ = 0;
+      if (learning_) startScanning();  // the page went away
       return;
     }
-    if (nowMs - lastStreamMs_ < (uint16_t)(1000 / streamHz_) || tx_.space() < 90) return;
+    if (nowMs - lastStreamMs_ < (uint16_t)(1000 / streamHz_) || tx_.space() < 380) return;
     lastStreamMs_ = nowMs;
     uint8_t status = 0;
     if (fault_) status |= STATUS_FAULT;
@@ -453,8 +656,10 @@ class App {
 #endif
     tx_.print('s');
     column(status);
-    column(debouncer_.state());
-    column(cfg_.pinsKnown ? raw_ : 0);
+    bytes(now_.b, 8);
+    bytes(raw_.b, 8);
+    bytes(touched_.b, 8);
+    touched_.clear();
     column(interval);
     column(sent_);
     column(drops);
@@ -464,6 +669,28 @@ class App {
     column(dataPins);
     tx_.print('\n');
     loopMaxUs_ = 0;
+    if (learning_) {
+      tx_.print('l');
+      column(learnLow_);
+      column(learnTouched_);
+      learnTouched_ = 0;
+      for (uint8_t i = 0; i < sizeof(ADC_PINS); i++) column(learnAnalog_[i]);
+    } else {
+      tx_.print('a');
+      for (uint8_t i = 0; i < AXES; i++) column(controls_.axes[i]);
+      for (uint8_t i = 0; i < MAX_CONTROLS; i++)
+        if (cfg_.controls[i].analog()) column(controls_.reading(i));  // raw, in slot order
+    }
+    tx_.print('\n');
+  }
+
+  // Most significant byte first, like any other number.
+  void bytes(const uint8_t* b, uint8_t n) {
+    tx_.print(' ');
+    while (n--) {
+      if (b[n] < 16) tx_.print('0');
+      tx_.hexUnsigned(b[n]);
+    }
   }
 
   void column(uint32_t v) {
@@ -490,7 +717,17 @@ class App {
 #endif
   TxBuffer<512> tx_;
   Route route_ = ROUTE_NONE;
-  uint32_t raw_ = 0;
+  Controls controls_;
+  Bits raw_, before_, touched_;
+  Buttons now_, queued_;
+  uint16_t axesSent_[AXES] = {0};
+  uint32_t axesMs_ = 0;
+  uint32_t learnLow_ = 0;
+  uint32_t learnTouched_ = 0;
+  uint16_t learnAnalog_[sizeof(ADC_PINS)];
+  uint8_t learnNext_ = 0;
+  bool learning_ = false;
+  bool settled_ = false;
   uint32_t sent_ = 0;
   uint32_t lastScanUs_ = 0;
   uint32_t aliveMs_ = 0;
@@ -498,12 +735,12 @@ class App {
   uint32_t lastStreamMs_ = 0;
   uint32_t loopMaxUs_ = 0;
   uint8_t misses_ = 0;
-  uint8_t pending_ = 0;
+  uint32_t pending_ = 0;
   uint8_t streamHz_ = 0;
   uint8_t lineLen_ = 0;
   bool fault_ = false;
   bool lineOverflow_ = false;
-  char line_[48];
+  char line_[112];
 };
 
 }  // namespace fs165

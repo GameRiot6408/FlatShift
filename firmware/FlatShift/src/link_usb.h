@@ -2,7 +2,7 @@
 // Wired USB controller, on boards whose USB port can be one.
 #pragma once
 
-#include "descriptor.h"
+#include "report.h"
 
 #if FS_HAS_USB
 
@@ -28,7 +28,7 @@ class UsbLink {
   void begin() {}
   void poll() {}
   bool ready() { return USBDevice.configured() && !USBDevice.isSuspended(); }
-  bool send(uint32_t buttons) { return HID().SendReport(HID_REPORT_ID, &buttons, 4) > 0; }
+  bool send(const Report& r) { return HID().SendReport(HID_REPORT_ID, r.bytes, sizeof(r.bytes)) > 0; }
 };
 
 #elif defined(FS_USB_TINYUSB)
@@ -53,7 +53,7 @@ class UsbLink {
 #endif
   }
   bool ready() { return TinyUSBDevice.mounted() && !TinyUSBDevice.suspended(); }
-  bool send(uint32_t buttons) { return usb_.ready() && usb_.sendReport(HID_REPORT_ID, &buttons, 4); }
+  bool send(const Report& r) { return usb_.ready() && usb_.sendReport(HID_REPORT_ID, r.bytes, sizeof(r.bytes)); }
 
  private:
   Adafruit_USBD_HID usb_;
@@ -81,7 +81,7 @@ class UsbLink : public USBHIDDevice {
   }
   void poll() {}
   bool ready() { return (bool)USB && hid_.ready(); }
-  bool send(uint32_t buttons) { return hid_.SendReport(HID_REPORT_ID, &buttons, 4, 5); }
+  bool send(const Report& r) { return hid_.SendReport(HID_REPORT_ID, r.bytes, sizeof(r.bytes), 5); }
 
  private:
   USBHID hid_;

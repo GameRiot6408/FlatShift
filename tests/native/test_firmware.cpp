@@ -24,6 +24,9 @@ struct Rig {
     sim::board = b;
     sim::fights = 0;
     for (auto& p : sim::pins) p = sim::Pin();
+    for (auto& g : sim::grounded) g = false;
+    for (auto& v : sim::pot) v = -1;
+    sim::hiss = [] { return 0; };
     Serial = MockSerial();
     memset(&fs165::hostStore, 0, sizeof(fs165::hostStore));
     if (known) {
@@ -60,6 +63,31 @@ struct Rig {
     return Serial.tx;
   }
   std::vector<uint32_t>& got() { return app->host.got; }
+  // What the PC sees, decoded from the last report as the PC would.
+  const uint8_t* last() { return app->host.reports.back().bytes; }
+  uint64_t buttons() {
+    uint64_t v;
+    memcpy(&v, last(), 8);
+    return v & ((1ull << 60) - 1);
+  }
+  int hat() { return last()[7] >> 4; }
+  int axis(int i) {
+    const uint8_t* p = last() + 8 + i * 12 / 8;
+    return i % 2 ? p[0] >> 4 | p[1] << 4 : p[0] | (p[1] & 15) << 8;
+  }
+  // Presses of button b (0-based) since report number `from`.
+  int presses(int b, size_t from) {
+    int n = 0;
+    bool was = false;
+    for (size_t k = from; k < app->host.reports.size(); k++) {
+      const bool now = app->host.reports[k].bytes[b / 8] >> (b % 8) & 1;
+      n += now && !was;
+      was = now;
+    }
+    return n;
+  }
+  size_t mark() { return app->host.reports.size(); }
+  bool control(const std::string& args) { return send("control " + args).find("\"ok\"") != std::string::npos; }
 };
 static bool has(const std::string& s, const char* w) { return s.find(w) != std::string::npos; }
 
@@ -69,7 +97,7 @@ static void multiPress() {
     b.activeLow = low;
     Rig r(true, b);
     r.ms(20);
-    CHECK(r.app->buttons() == 0);
+    CHECK(r.buttons() == 0);
     // Every pair, then random handfuls, then all 24 at once.
     for (int i = 0; i < 24; i++)
       for (int j = 0; j < i; j++) {
@@ -97,7 +125,7 @@ static void pressIsImmediate() {
   uint32_t worst = 0;
   for (int n = 0; n < 200; n++) {
     r.run(rng() % 700);
-    const uint32_t want = r.app->buttons() ^ (1u << (n % 24));
+    const uint32_t want = (uint32_t)r.buttons() ^ (1u << (n % 24));
     sim::board.pressed = want;
     const uint64_t t = sim::nowUs;
     while (r.got().back() != want && sim::nowUs - t < 20000) r.run(50);
@@ -138,14 +166,14 @@ static void bounceDoesNotDelayOthers() {
 
 static void spikesIgnored() {
   sim::Board b;
-  b.noise = [] { return rng() % 5 == 0 ? 1u << (rng() % 24) : 0u; };
+  b.noise = [] { return rng() % 5 == 0 ? 1ull << (rng() % 24) : 0ull; };
   Rig r(true, b);
   r.ms(20);
   const size_t before = r.got().size();
   r.ms(200);  // 400 scans with a spike in one read out of five
   // Two reads hit in the same bit back to back is 1 in 600.
   CHECK(r.got().size() - before <= 8);
-  sim::board.noise = [] { return 0u; };
+  sim::board.noise = [] { return 0ull; };
   r.ms(20);
   CHECK(r.got().back() == 0);
 }
@@ -281,7 +309,7 @@ static void settingsPersist() {
   CHECK(has(r.send("set debounce 12"), "\"debounce\":12"));
   r.reboot();
   CHECK(r.app->config().debounceMs == 12);
-  for (const char* bad : {"set debounce 0", "set debounce 99", "set chips 5", "set chips 0", "set pins 5 5 7",
+  for (const char* bad : {"set debounce 0", "set debounce 99", "set chips 9", "set chips -1", "set tap 0", "set pins 5 5 7",
                           "set pins 5 4 18", "set pins 5 4", "set pins -1 4 7", "set power 20", "set power 300",
                           "set debounce 257", "set nope 1", "set", "bogus"})
     CHECK(has(r.send(bad), "\"err\""));
@@ -322,6 +350,318 @@ static void garbageInput() {
   CHECK(has(r.send("?"), "\"t\":\"cfg\""));
 }
 
+// ---- controls --------------------------------------------------------------
+
+// Moves two contacts through one quarter step at a time.
+struct Knob {
+  std::function<void(bool, bool)> contacts;
+  int phase = 0;
+  void go(Rig& r, int quarters, uint32_t us, bool bounce) {
+    for (int n = 0; n < abs(quarters); n++) {
+      const int before = phase;
+      phase = (phase + (quarters > 0 ? 1 : 3)) % 4;
+      if (bounce)
+        for (int k = 0; k < 6; k++) {
+          show(k % 2 ? before : phase);
+          r.run(us / 20);
+        }
+      show(phase);
+      r.run(us);
+    }
+  }
+  void show(int p) { contacts(p == 1 || p == 2, p == 2 || p == 3); }
+};
+
+static void encoders() {
+  for (int place = 0; place < 2; place++)  // on the shift registers, then on two pins
+    for (int perClick : {4, 2, 1})
+      for (bool bounce : {false, true}) {
+        Rig r;
+        r.ms(20);
+        const std::string wires = place ? " 128 129" : " 8 9";
+        CHECK(r.control("0 3 30 " + std::to_string(perClick) + " 0 0 0 0" + wires));
+        Knob k;
+        k.contacts = [&](bool a, bool b) {
+          if (place) {
+            sim::grounded[0] = a;
+            sim::grounded[1] = b;
+          } else {
+            sim::board.pressed = (uint64_t)a << 8 | (uint64_t)b << 9;
+          }
+        };
+        size_t from = r.mark();
+        for (int n = 0; n < 8; n++) {
+          k.go(r, perClick, 3000, bounce);
+          r.ms(45);
+        }
+        r.ms(300);
+        CHECK(r.presses(30, from) == 8);
+        CHECK(r.presses(31, from) == 0);
+        CHECK(r.presses(8, from) == 0 && r.presses(9, from) == 0);  // no longer plain buttons
+        from = r.mark();
+        for (int n = 0; n < 5; n++) {
+          k.go(r, -perClick, 3000, bounce);
+          r.ms(45);
+        }
+        r.ms(300);
+        CHECK(r.presses(31, from) == 5);
+        CHECK(r.presses(30, from) == 0);
+      }
+}
+
+static void encoderSpunFast() {
+  Rig r;
+  r.ms(20);
+  CHECK(r.control("0 3 0 4 0 0 0 0 128 129"));
+  Knob k;
+  k.contacts = [](bool a, bool b) { sim::grounded[0] = a, sim::grounded[1] = b; };
+  const size_t from = r.mark();
+  k.go(r, 40, 1000, false);  // 10 clicks in 40 ms
+  r.ms(1000);
+  CHECK(r.presses(0, from) == 10);
+  // Turning back stops what is still queued.
+  k.go(r, 40, 1000, false);
+  const size_t turn = r.mark();
+  k.go(r, -4, 1000, false);
+  const size_t back = r.mark();
+  r.ms(1000);
+  CHECK(r.presses(0, back) <= 1);
+  CHECK(r.presses(1, turn) == 1);
+  CHECK(r.buttons() == 0);
+}
+
+static void rotarySwitch() {
+  for (int option : {0, 1, 2}) {
+    Rig r;
+    sim::board.pressed = 1u << 10;  // standing on the first of six positions
+    r.ms(20);
+    CHECK(r.control("2 4 40 " + std::to_string(option) + " 0 0 0 0 10 12 14 11 13 15"));
+    const int order[6] = {10, 12, 14, 11, 13, 15};
+    const size_t from = r.mark();
+    r.ms(100);
+    if (option == 0) CHECK(r.buttons() == 1ull << 40);
+    if (option != 0) CHECK(r.buttons() == 0);
+    for (int n = 1; n < 6; n++) {
+      sim::board.pressed = 0;  // nothing connected in between
+      r.ms(4);
+      CHECK(option != 0 || r.buttons() == 1ull << (39 + n));
+      sim::board.pressed = 1ull << order[n];
+      r.ms(80);
+      if (option == 0) CHECK(r.buttons() == 1ull << (40 + n));
+    }
+    if (option == 1) CHECK(r.presses(40, from) == 5 && r.presses(41, from) == 0);
+    if (option == 2)
+      for (int n = 0; n < 6; n++) CHECK(r.presses(40 + n, from) == (n > 0));
+    const size_t back = r.mark();
+    sim::board.pressed = 1ull << order[3];  // a quick twist back over two positions
+    r.ms(150);
+    if (option == 1) CHECK(r.presses(41, back) == 2);
+    if (option == 2) CHECK(r.presses(43, back) == 1);
+  }
+}
+
+static void ladderSwitch() {
+  Rig r;
+  sim::pot[0] = 0;
+  sim::hiss = [] { return (int)(rng() % 61) - 30; };
+  // Six equal resistors: levels 0, 819, 1638 ... stored as value / 16.
+  CHECK(r.control("0 5 20 0 0 0 0 0 128 0 51 102 153 204 254"));
+  for (int n : {0, 1, 2, 3, 4, 5, 2, 0, 5}) {
+    sim::pot[0] = n * 819;
+    r.ms(40);
+    CHECK(r.buttons() == 1ull << (20 + n));
+  }
+  CHECK(r.control("0 5 20 1 0 0 0 0 128 0 51 102 153 204 254"));
+  r.ms(50);
+  const size_t from = r.mark();
+  sim::pot[0] = 2000;  // brushing past a level is not a stop
+  r.ms(5);
+  sim::pot[0] = 4 * 819;
+  r.ms(200);
+  CHECK(r.presses(21, from) == 1);
+  CHECK(r.presses(20, from) == 0);
+}
+
+static void toggles() {
+  Rig r;
+  r.ms(20);
+  CHECK(r.control("0 2 5 0 0 0 0 0 20"));
+  CHECK(r.control("1 2 6 1 0 0 0 0 21"));
+  const size_t from = r.mark();
+  for (int n = 0; n < 4; n++) {
+    sim::board.pressed ^= 1u << 20 | 1u << 21;
+    r.ms(100);
+    CHECK(r.buttons() == 0);
+  }
+  CHECK(r.presses(5, from) == 4);
+  CHECK(r.presses(6, from) == 2);
+  CHECK(r.presses(7, from) == 2);
+}
+
+static void dpad() {
+  Rig r;
+  r.ms(20);
+  CHECK(r.control("0 7 0 0 0 0 0 0 0 1 2 3"));
+  const int want[16] = {8, 0, 2, 1, 4, 8, 3, 2, 6, 7, 8, 0, 5, 6, 4, 8};
+  for (int m = 0; m < 16; m++) {
+    sim::board.pressed = m;
+    r.ms(10);
+    CHECK(r.hat() == want[m]);
+    CHECK(r.buttons() == 0);
+  }
+}
+
+static void potsAndSticks() {
+  Rig r;
+  sim::hiss = [] { return (int)(rng() % 41) - 20; };
+  sim::pot[0] = 2000, sim::pot[1] = 2100, sim::pot[2] = 300;
+  CHECK(r.control("0 6 0 1 5 200 2000 3900 128"));   // stick on X
+  CHECK(r.control("1 6 1 1 5 3900 2100 200 129"));   // stick on Y, mounted backwards
+  CHECK(r.control("2 6 6 0 2 300 0 3500 130"));      // pot on the slider
+  r.ms(200);
+  CHECK(r.axis(0) == 2048 && r.axis(1) == 2048 && r.axis(6) == 0);
+  CHECK(r.axis(2) == 2048 && r.axis(7) == 2048);  // unused axes rest in the middle
+  sim::pot[0] = 3950, sim::pot[1] = 3950, sim::pot[2] = 3550;
+  r.ms(60);
+  CHECK(r.axis(0) == 4095 && r.axis(1) == 0 && r.axis(6) == 4095);
+  sim::pot[0] = 150, sim::pot[1] = 150, sim::pot[2] = 1900;
+  r.ms(60);
+  CHECK(r.axis(0) == 0 && r.axis(1) == 4095);
+  CHECK(abs(r.axis(6) - 2048) < 60);
+  // Held still, a noisy pot hardly sends anything.
+  r.ms(500);
+  const size_t from = r.mark();
+  r.ms(1000);
+  printf("  reports in a second from three noisy but still axes: %d\n", (int)(r.mark() - from));
+  CHECK(r.mark() - from < 150);
+}
+
+static void axesNeverDelayButtons() {
+  Rig r;
+  for (int i = 0; i < 4; i++) {
+    sim::pot[i] = 2000;
+    CHECK(r.control(std::to_string(i) + " 6 " + std::to_string(i) + " 0 0 0 0 4095 " + std::to_string(128 + i)));
+  }
+  sim::hiss = [] { return (int)(rng() % 3000) - 1500; };  // everything shaking
+  r.ms(50);
+  uint32_t worst = 0;
+  for (int n = 0; n < 200; n++) {
+    r.run(rng() % 700);
+    sim::board.pressed ^= 1u << (n % 24);
+    const uint64_t t = sim::nowUs;
+    while ((uint32_t)r.buttons() != sim::board.pressed && sim::nowUs - t < 20000) r.run(50);
+    worst = std::max(worst, (uint32_t)(sim::nowUs - t));
+    r.ms(8);
+  }
+  printf("  worst press with four shaking axes: %u us\n", worst);
+  CHECK(worst <= 800);
+}
+
+static void eightChips() {
+  sim::Board b;
+  b.chips = 8;
+  Rig r(true, b);
+  r.ms(20);
+  for (int i = 0; i < 64; i++) {
+    sim::board.pressed = 1ull << i | 1ull << ((i + 31) % 64);
+    r.ms(7);
+    CHECK(r.buttons() == (sim::board.pressed & ((1ull << 60) - 1)));
+    CHECK(r.hat() == 8);  // inputs past button 60 must not leak into the D-pad
+  }
+}
+
+static void withoutShiftRegisters() {
+  sim::Board b;
+  b.powered = false;
+  Rig r(false, b);
+  r.ms(20);
+  CHECK(has(r.send("set chips 0"), "\"known\":1"));
+  CHECK(r.control("0 1 0 0 0 0 0 0 132"));  // the freed clock pin works as a button
+  sim::grounded[4] = true;
+  r.ms(5);
+  CHECK(r.buttons() == 1);
+  CHECK(!r.app->fault());
+  r.reboot();
+  r.ms(20);
+  CHECK(r.buttons() == 1);  // kept over a restart
+}
+
+static void badControlsRefused() {
+  Rig r;
+  r.ms(20);
+  CHECK(r.control("0 3 0 4 0 0 0 0 128 129"));
+  for (const char* bad : {
+           "1 1 0 0 0 0 0 0 128",         // wire already used
+           "1 1 0 0 0 0 0 0 133",         // the shift registers' data pin
+           "1 1 0 0 0 0 0 0 146",         // a USB pin
+           "1 1 0 0 0 0 0 0 70",          // no such input
+           "1 1 60 0 0 0 0 0 4",          // no such button
+           "1 3 0 4 0 0 0 0 4",           // one wire missing
+           "1 3 0 3 0 0 0 0 4 5",         // odd counts per click
+           "1 3 59 4 0 0 0 0 4 5",        // second button would not exist
+           "1 4 55 0 0 0 0 0 1 2 3 4 5 6",
+           "1 4 0 0 0 0 0 0 1",           // one position
+           "1 6 8 0 0 0 0 4095 130",      // no such axis
+           "1 6 0 0 0 0 0 4095 3",        // analog on a shift register
+           "1 6 0 0 0 0 0 4095 138",      // pin cannot read analog
+           "1 6 0 0 0 9 0 9 130",         // no travel
+           "1 9 0 0 0 0 0 0 4", "24 1 0 0 0 0 0 0 4", "1", "1 1", "x",
+           "1 4 0 0 0 0 0 0 1 2 3 4 5 6 7 8 9 10 11 12 13"})
+    CHECK(!r.control(bad));
+  CHECK(!has(r.send("set pins 0 4 7"), "\"ok\""));  // an encoder is on 0
+  CHECK(r.app->config().controls[1].type == 0);
+  CHECK(r.control("0 0"));  // removed: the wire is free again
+  CHECK(r.control("1 1 0 0 0 0 0 0 128"));
+}
+
+static void learnSeesNewControls() {
+  Rig r;
+  sim::pot[1] = 2500;           // a pot
+  sim::board.pressed = 1u << 12;  // a rotary switch already on a position
+  r.ms(50);
+  CHECK(has(r.send("learn 1"), "\"ok\""));
+  r.send("stream 50");
+  r.ms(200);
+  // The newest line of one kind, with "touched" collected over all of them.
+  auto line = [&](char kind) {
+    Serial.tx = "\n";
+    r.ms(60);
+    std::vector<uint64_t> f;
+    uint64_t touched = 0;
+    const size_t t = kind == 's' ? 3 : 1;
+    const std::string mark = std::string("\n") + kind + " ";
+    for (size_t at = Serial.tx.find(mark); at != std::string::npos; at = Serial.tx.find(mark, at + 1)) {
+      const size_t stop = Serial.tx.find('\n', at + 1);
+      if (stop == std::string::npos) break;
+      f.clear();
+      const char* p = Serial.tx.c_str() + at + 2;
+      char* end;
+      while (*p == ' ') {
+        f.push_back(strtoull(p, &end, 16));
+        p = end;
+      }
+      touched |= f[t];
+    }
+    if (!f.empty()) f[t] = touched;
+    return f;
+  };
+  auto s = line('s');
+  CHECK(s.size() == 11 && s[2] == 1u << 12 && s[3] == 0);  // standing still is not a move
+  auto l = line('l');
+  CHECK(l.size() == 7 && l[0] == 0 && l[1] == 0 && l[3] > 2300 && l[2] > 4000);
+  sim::grounded[10] = true;  // a switch on a plain pin, index 10 in the list
+  auto l2 = line('l');
+  CHECK(l2[0] == 1u << 10 && l2[1] == 1u << 10);
+  sim::board.pressed = 1u << 13;
+  s = line('s');
+  CHECK(s[2] == 1u << 13 && s[3] == (1u << 12 | 1u << 13));
+  // Closing the page ends learning by itself.
+  r.ms(6000);
+  sim::board.pressed = 1;
+  r.ms(5);
+  CHECK(r.buttons() == 1);
+}
+
 int main() {
   struct {
     const char* name;
@@ -341,6 +681,18 @@ int main() {
       {"finds pins after late power", findWaitsForPower},
       {"settings", settingsPersist},
       {"frozen web page", webPageNeverBlocksButtons},
+      {"encoders", encoders},
+      {"encoder spun fast", encoderSpunFast},
+      {"rotary switch, one wire per position", rotarySwitch},
+      {"rotary switch with resistors", ladderSwitch},
+      {"toggles", toggles},
+      {"D-pad", dpad},
+      {"pots and joysticks", potsAndSticks},
+      {"axes never delay buttons", axesNeverDelayButtons},
+      {"eight chips", eightChips},
+      {"no shift registers", withoutShiftRegisters},
+      {"bad controls refused", badControlsRefused},
+      {"learning", learnSeesNewControls},
       {"garbage input", garbageInput},
   };
   for (auto& t : tests) {

@@ -8,7 +8,7 @@
 //  - drops connections that never finish pairing, so it cannot get stuck
 #pragma once
 
-#include "descriptor.h"
+#include "report.h"
 
 #if FS_HAS_BLE
 
@@ -19,7 +19,7 @@ namespace fs165 {
 
 class BleLink : public NimBLEServerCallbacks, public NimBLECharacteristicCallbacks {
  public:
-  void begin(int8_t power) {
+  void begin(int8_t power, const Report& idle) {
     NimBLEDevice::init("FlatShift");
     NimBLEDevice::setPower(power);
     NimBLEDevice::setSecurityAuth(true, false, true);  // bond, no PIN, secure
@@ -31,13 +31,12 @@ class BleLink : public NimBLEServerCallbacks, public NimBLECharacteristicCallbac
 
     static NimBLEHIDDevice hid(server);
     hid.setManufacturer("FlatShift");
-    hid.setPnp(0x01, 0x02E5, 0xF165, 0x0090);
+    hid.setPnp(0x01, 0x02E5, 0xF165, 0x0100);
     hid.setHidInfo(0x00, 0x02);  // normally connectable
     hid.setReportMap(const_cast<uint8_t*>(HID_DESCRIPTOR), sizeof(HID_DESCRIPTOR));
     input_ = hid.getInputReport(HID_REPORT_ID);
     input_->setCallbacks(this);
-    const uint32_t none = 0;
-    input_->setValue(reinterpret_cast<const uint8_t*>(&none), sizeof(none));
+    input_->setValue(idle.bytes, sizeof(idle.bytes));
     hid.setBatteryLevel(100);
     server->start();
     server_ = server;
@@ -89,9 +88,7 @@ class BleLink : public NimBLEServerCallbacks, public NimBLECharacteristicCallbac
   uint16_t lastReason() const { return reason_; }
 
   // Fails without waiting when the radio queue is full.
-  bool send(uint32_t buttons) {
-    return input_->notify(reinterpret_cast<const uint8_t*>(&buttons), sizeof(buttons), handle_);
-  }
+  bool send(const Report& r) { return input_->notify(r.bytes, sizeof(r.bytes), handle_); }
 
   void setPower(int8_t power) { NimBLEDevice::setPower(power); }
 
