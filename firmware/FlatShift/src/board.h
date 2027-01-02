@@ -61,18 +61,11 @@ static const uint8_t PINS[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15, 18,
 static inline bool boardPullUp(uint8_t p) { return p == 8 || p == 9; }
 #elif CONFIG_IDF_TARGET_ESP32S3
 #define FS_BOARD_NAME "ESP32-S3"
-#if FLATSHIFT_FFB
-// Reserve BTS7960 PWM/EN (4,5,6,7,15,16), dual AS5600 I2C (8,9,10,11), Layer 2 switch (12), SimHub UART (17,18).
-// Remaining GPIOs stay free for an analog Handbrake (GPIO 1/2) and extra wheel/shifter buttons!
-static const Pins DEFAULT_PINS = {13, 14, 21};
-static const uint8_t ADC_PINS[] = {1, 2};
-static const uint8_t PINS[] = {1, 2, 13, 14, 21, 38, 39, 40, 41, 42, 47, 48};
-#else
+// All 25 GPIOs stay free by default; FFB pins (4..12, 15..18) are only claimed when ffb_en == 1!
 static const Pins DEFAULT_PINS = {13, 12, 10};
 static const uint8_t ADC_PINS[] = {1, 2, 4, 5, 6, 7, 8, 9, 10};
 static const uint8_t PINS[] = {1,  2,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15,
                                16, 17, 18, 21, 38, 39, 40, 41, 42, 47, 48};
-#endif
 static inline bool boardPullUp(uint8_t) { return false; }
 #elif CONFIG_IDF_TARGET_ESP32S2
 #define FS_BOARD_NAME "ESP32-S2"

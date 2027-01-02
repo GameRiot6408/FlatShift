@@ -4,14 +4,22 @@
 
 #include <Arduino.h>
 
-#define FLATSHIFT_VERSION "0.11.0-beta.3"
+#define FLATSHIFT_VERSION "0.11.0-beta.4"
 #define FLATSHIFT_PROTOCOL 3
-#ifndef FLATSHIFT_FFB
-#define FLATSHIFT_FFB 0
+
+// Dormant-until-enabled Active FFB engine compiled into the single ESP32-S3 binary
+// (0% CPU and 0 pins reserved until enabled in the configurator).
+#if defined(FLATSHIFT_HOST) || CONFIG_IDF_TARGET_ESP32S3
+#define FS_HAS_FFB 1
+#else
+#define FS_HAS_FFB 0
 #endif
 
-#if FLATSHIFT_FFB && !defined(FLATSHIFT_HOST) && !CONFIG_IDF_TARGET_ESP32S3
-#error "Active Force Feedback (FLATSHIFT_FFB=1) requires an ESP32-S3 board."
+// Hardware Rig Link (UART1 TX/RX for zero-PC-software pedal-to-shifter clutch lockout)
+#if defined(FLATSHIFT_HOST) || defined(ARDUINO_ARCH_AVR) || defined(ARDUINO_ARCH_RP2040) || defined(ARDUINO_ARCH_ESP32)
+#define FS_HAS_RIGLINK 1
+#else
+#define FS_HAS_RIGLINK 0
 #endif
 
 #if defined(FLATSHIFT_HOST)

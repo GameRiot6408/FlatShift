@@ -19,8 +19,9 @@ namespace fs165 {
 
 class BleLink : public NimBLEServerCallbacks, public NimBLECharacteristicCallbacks {
  public:
-  void begin(int8_t power, const Report& idle) {
-    NimBLEDevice::init("FlatShift");
+  void begin(int8_t power, const Report& idle, const char* name = "FlatShift") {
+    const char* label = (name && name[0]) ? name : "FlatShift";
+    NimBLEDevice::init(label);
     NimBLEDevice::setPower(power);
     NimBLEDevice::setSecurityAuth(true, false, true);  // bond, no PIN, secure
     NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
@@ -44,7 +45,7 @@ class BleLink : public NimBLEServerCallbacks, public NimBLECharacteristicCallbac
     NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
     adv->setAppearance(HID_GAMEPAD);
     adv->addServiceUUID(hid.getHidService()->getUUID());
-    adv->setName("FlatShift");
+    adv->setName(label);
     adv->setMinInterval(32);  // 20 ms: found quickly after a drop
     adv->setMaxInterval(48);
     adv->start();

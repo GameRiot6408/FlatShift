@@ -2,13 +2,13 @@
 // Active Racecar Dual-775 Force-Feedback Shifter Engine (8.0:1 Mod 1.5 Herringbone
 // + dual AS5600 12-bit magnetic encoders + dual BTS7960 43A H-bridges on ESP32-S3).
 //
-// Zero-overhead isolation: compiled ONLY when FLATSHIFT_FFB == 1.
+// Dormant-until-enabled isolation: compiled on ESP32-S3 & Host when FS_HAS_FFB == 1.
 // Runs at 1 kHz on Core 0 on ESP32-S3 (and steps deterministically on FLATSHIFT_HOST).
 #pragma once
 
 #include "config.h"
 
-#if FLATSHIFT_FFB
+#if FS_HAS_FFB
 
 #include <math.h>
 #include <stdint.h>
@@ -84,30 +84,59 @@ class FfbEngine {
   void begin(const Config& cfg) {
     cfg_ = cfg;
     resetRuntime();
+    syncEnabled(cfg);
+  }
+
+  // Dormant-until-enabled: touches ZERO hardware pins, ZERO I2C, ZERO PWM, and spawns
+  // ZERO Core 0 task until cfg.ffbEnable == 1! Disabling immediately cuts motor EN low.
+  void syncEnabled(const Config& cfg) {
+    cfg_ = cfg;
+    const bool want = cfg.ffbEnable != 0;
+    if (!want) {
+      enabled_ = false;
+      resetRuntime();
 #if defined(FS_PLATFORM_ESP32)
-    pinMode(FFB_Y_EN, OUTPUT);
-    pinMode(FFB_X_EN, OUTPUT);
-    digitalWrite(FFB_Y_EN, LOW);
-    digitalWrite(FFB_X_EN, LOW);
-    pinMode(FFB_PUSH_PIN, INPUT_PULLUP);
-    setupPwmPin(FFB_Y_RPWM, 0);
-    setupPwmPin(FFB_Y_LPWM, 1);
-    setupPwmPin(FFB_X_RPWM, 2);
-    setupPwmPin(FFB_X_LPWM, 3);
-    Wire.begin(FFB_Y_SDA, FFB_Y_SCL, 400000);
-    Wire1.begin(FFB_X_SDA, FFB_X_SCL, 400000);
-    Wire.setTimeOut(5);
-    Wire1.setTimeOut(5);
-    Serial1.begin(115200, SERIAL_8N1, FFB_SIM_RX, FFB_SIM_TX);
+      if (hwInit_) {
+        writePwm(FFB_Y_RPWM, FFB_Y_LPWM, 0, 1, 0);
+        writePwm(FFB_X_RPWM, FFB_X_LPWM, 2, 3, 0);
+        digitalWrite(FFB_Y_EN, LOW);
+        digitalWrite(FFB_X_EN, LOW);
+      }
+#endif
+      return;
+    }
+#if defined(FS_PLATFORM_ESP32)
+    if (!hwInit_) {
+      pinMode(FFB_Y_EN, OUTPUT);
+      pinMode(FFB_X_EN, OUTPUT);
+      digitalWrite(FFB_Y_EN, LOW);
+      digitalWrite(FFB_X_EN, LOW);
+      pinMode(FFB_PUSH_PIN, INPUT_PULLUP);
+      setupPwmPin(FFB_Y_RPWM, 0);
+      setupPwmPin(FFB_Y_LPWM, 1);
+      setupPwmPin(FFB_X_RPWM, 2);
+      setupPwmPin(FFB_X_LPWM, 3);
+      Wire.begin(FFB_Y_SDA, FFB_Y_SCL, 400000);
+      Wire1.begin(FFB_X_SDA, FFB_X_SCL, 400000);
+      Wire.setTimeOut(5);
+      Wire1.setTimeOut(5);
+      Serial1.begin(115200, SERIAL_8N1, FFB_SIM_RX, FFB_SIM_TX);
+      hwInit_ = true;
+    }
     digitalWrite(FFB_Y_EN, HIGH);
     digitalWrite(FFB_X_EN, HIGH);
+    enabled_ = true;
     if (!task_) {
       xTaskCreatePinnedToCore(taskEntry, "ffb1k", 4096, this, 3, &task_, 0);
     }
+#else
+    enabled_ = true;
 #endif
   }
 
-  void applyConfig(const Config& cfg) { cfg_ = cfg; }
+  void applyConfig(const Config& cfg) { syncEnabled(cfg); }
+  bool enabled() const { return enabled_; }
+  bool simLive(uint32_t nowMs) const { return tel_.lastMs != 0 && (uint32_t)(nowMs - tel_.lastMs) < 2500; }
 
   void setTelemetry(uint16_t rpm, uint16_t redline, uint8_t clutchPct, uint8_t throttlePct,
                     uint16_t speedKmh, int8_t simGear, uint8_t flags, uint32_t nowMs) {
@@ -352,9 +381,9 @@ class FfbEngine {
     }
   }
 
-  // Writes validated FFB shifter buttons directly into FlatShift's HID report!
+  // Writes validated FFB shifter buttons directly into FlatShift's HID report (no-op when dormant!).
   void applyHidButtons(Buttons& out) const {
-    if (snap_.gear < 0) return;
+    if (!enabled_ || snap_.gear < 0) return;
     const uint8_t base = cfg_.ffbOut;
     const uint8_t pm = cfg_.ffbPushMode;
     const bool pd = (pm == 3) ? (snap_.pushDown || snap_.pushLatched) : snap_.pushDown;
@@ -471,6 +500,11 @@ class FfbEngine {
     auto* self = static_cast<FfbEngine*>(arg);
     TickType_t lastWake = xTaskGetTickCount();
     for (;;) {
+      if (!self->enabled_) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        lastWake = xTaskGetTickCount();
+        continue;
+      }
       const uint32_t nowMs = millis();
       self->pollSimUart(nowMs);
       uint16_t ry = self->snap_.rawY, rx = self->snap_.rawX;
@@ -485,10 +519,12 @@ class FfbEngine {
   }
 
   TaskHandle_t task_ = nullptr;
+  bool hwInit_ = false;
   char simBuf_[80] = {0};
   uint8_t simLen_ = 0;
 #endif
 
+  volatile bool enabled_ = false;
   Config cfg_;
   FfbTelemetry tel_;
   FfbSnapshot snap_;
@@ -505,4 +541,4 @@ class FfbEngine {
 
 }  // namespace fs165
 
-#endif  // FLATSHIFT_FFB
+#endif  // FS_HAS_FFB

@@ -70,7 +70,7 @@ class App {
     queued_.clear();
     touched_.clear();
     startScanning();
-#if FLATSHIFT_FFB
+#if FS_HAS_FFB
     ffb_.begin(cfg_);
 #endif
 #if FS_HAS_BLE && FS_HAS_USB
@@ -130,7 +130,7 @@ class App {
   const Buttons& buttons() const { return now_; }
   const uint16_t* axes() const { return controls_.axes; }
   bool fault() const { return fault_; }
-#if FLATSHIFT_FFB
+#if FS_HAS_FFB
   FfbEngine& ffb() { return ffb_; }
 #endif
 #if defined(FS_PLATFORM_HOST)
@@ -152,6 +152,9 @@ class App {
     finder_.stop();
 #endif
     for (uint8_t i = 0; i < sizeof(PINS); i++) {  // let go of what was used before
+#if FS_HAS_FFB
+      if (cfg_.ffbEnable && ffbUsesPin(PINS[i])) continue;
+#endif
       halClaim(PINS[i]);
       halInput(PINS[i], PULL_UP);
     }
@@ -175,9 +178,6 @@ class App {
     cfg_.pinsKnown = 1;
     saveConfig(cfg_);
     startScanning();
-#if FLATSHIFT_FFB
-    ffb_.begin(cfg_);
-#endif
     // The button used for finding is probably still held, which is fine: idle
     // is the level most inputs share.
     pending_ |= SHOW_CONFIG;
@@ -216,8 +216,24 @@ class App {
     else
       controls_.readAnalog((uint16_t)nowMs);
     controls_.update(raw_, debouncer_.state(), (uint16_t)nowMs, cfg_.tapMs, now_);
-#if FLATSHIFT_FFB
-    ffb_.applyHidButtons(now_);
+#if FS_HAS_FFB
+    if (cfg_.ffbEnable) {
+      // Same-board hardware clutch/throttle fallback when no external PC telemetry is active!
+      if (!ffb_.simLive(nowMs)) {
+        const int8_t cl = controls_.pedalPercent(PEDAL_ROLE_CLUTCH);
+        const int8_t th = controls_.pedalPercent(PEDAL_ROLE_THROTTLE);
+        if (cl >= 0 || th >= 0) {
+          ffb_.setTelemetry(2000, 7000, (uint8_t)(cl >= 0 ? cl : 100), (uint8_t)(th >= 0 ? th : 0), 40, 1, 0, nowMs);
+        }
+      }
+      ffb_.applyHidButtons(now_);
+    }
+#endif
+#if FS_HAS_RIGLINK
+    if (cfg_.rigLink && (uint32_t)(nowMs - rigLinkMs_) >= 20) {
+      rigLinkMs_ = nowMs;
+      sendRigLink();
+    }
 #endif
     if (!(now_ == queued_)) {
       queued_ = now_;
@@ -269,6 +285,9 @@ class App {
   }
 
   bool pinFree(uint8_t p) const {
+#if FS_HAS_FFB
+    if (cfg_.ffbEnable && ffbUsesPin(p)) return false;
+#endif
     if (cfg_.chips && (p == cfg_.pins.data || p == cfg_.pins.clk || p == cfg_.pins.load)) return false;
     for (uint8_t i = 0; i < MAX_CONTROLS; i++)
       if (usesPin(cfg_.controls[i], p)) return false;
@@ -362,8 +381,28 @@ class App {
 
 #if FS_HAS_BLE
   void startBle() {
-    ble_.begin(cfg_.power, idleReport());
+    ble_.begin(cfg_.power, idleReport(), cfg_.name);
     bleOn_ = true;
+  }
+#endif
+
+#if FS_HAS_RIGLINK
+  void sendRigLink() {
+#if FS_HAS_FFB
+    if (cfg_.ffbEnable) return;  // FFB shifter receives on Serial1 RX (and reads same-board pedals directly)
+#endif
+    if (!rigLinkUp_) {
+      Serial1.begin(115200);
+      rigLinkUp_ = true;
+    }
+    const int8_t cl = controls_.pedalPercent(PEDAL_ROLE_CLUTCH);
+    const int8_t th = controls_.pedalPercent(PEDAL_ROLE_THROTTLE);
+    if (cl < 0 && th < 0) return;
+    Serial1.print(F("sim 2000 7000 "));
+    Serial1.print((int)(cl >= 0 ? cl : 100));
+    Serial1.print(' ');
+    Serial1.print((int)(th >= 0 ? th : 0));
+    Serial1.print(F(" 40 1 0\n"));
   }
 #endif
 
@@ -405,7 +444,7 @@ class App {
     if (!t) return false;
     char* end;
     out = strtol(t, &end, 10);
-    return !*end && end != t && out >= -9999 && out <= 9999;
+    return !*end && end != t && out >= -32768 && out <= 32767;
   }
 
   void reply(const __FlashStringHelper* type, const __FlashStringHelper* key, const __FlashStringHelper* value) {
@@ -444,8 +483,8 @@ class App {
     } else if (!strcmp_P(cmd, PSTR("learn"))) {
       if (!number(p, v) || v < 0 || v > 1) return error(F("learn 0|1"));
       startScanning();
-#if FLATSHIFT_FFB
-    ffb_.begin(cfg_);
+#if FS_HAS_FFB
+      ffb_.applyConfig(cfg_);
 #endif
       if (v) learnStart();
       done(F("learn"));
@@ -454,8 +493,8 @@ class App {
       if (!cfg_.chips) cfg_.chips = 3;
       cfg_.pinsKnown = 0;  // the old pins stay saved until new ones are found
       startScanning();
-#if FLATSHIFT_FFB
-    ffb_.begin(cfg_);
+#if FS_HAS_FFB
+      ffb_.applyConfig(cfg_);
 #endif
       pending_ |= SHOW_CONFIG;
       done(F("find"));
@@ -466,31 +505,51 @@ class App {
       defaultConfig(cfg_);
       saveConfig(cfg_);
       startScanning();
-#if FLATSHIFT_FFB
-    ffb_.begin(cfg_);
+#if FS_HAS_FFB
+      ffb_.begin(cfg_);
 #endif
-      pending_ = SHOW_ALL & ~SHOW_HELLO;
+      pending_ = SHOW_ALL;
       done(F("defaults"));
     } else if (!strcmp_P(cmd, PSTR("forget"))) {
 #if FS_HAS_BLE
       if (bleOn_) ble_.forget();
 #endif
       done(F("forget"));
-#if FLATSHIFT_FFB
+    } else if (!strcmp_P(cmd, PSTR("tare"))) {
+      commandTare(p);
+#if FS_HAS_FFB
     } else if (!strcmp_P(cmd, PSTR("ffb"))) {
       commandFfb(p);
     } else if (!strcmp_P(cmd, PSTR("sim"))) {
       commandSim(p);
 #endif
     } else {
-      error(F("try: ? schema stream set control learn find defaults forget"));
+      error(F("try: ? schema stream set control learn tare find defaults forget"));
     }
   }
 
   void commandSet(char*& p) {
     const char* key = token(p);
+    if (!key) return error(F("set <key> <value>"));
+    if (!strcmp_P(key, PSTR("name"))) {
+      while (*p == ' ') p++;
+      if (!*p) return error(F("set name <label>"));
+      uint8_t n = 0;
+      while (p[n] && n < NAME_LEN - 1) {
+        const char ch = p[n];
+        if (ch >= 32 && ch <= 126 && ch != '"' && ch != '\\') cfg_.name[n] = ch;
+        else cfg_.name[n] = ' ';
+        n++;
+      }
+      while (n > 0 && cfg_.name[n - 1] == ' ') n--;
+      if (!n) return error(F("bad name"));
+      cfg_.name[n] = 0;
+      saveConfig(cfg_);
+      pending_ |= SHOW_HELLO;
+      return done(F("set"));
+    }
     long v;
-    if (!key || !number(p, v)) return error(F("set <key> <value>"));
+    if (!number(p, v)) return error(F("set <key> <value>"));
     if (!strcmp_P(key, PSTR("pins"))) {  // all three together: set pins <data> <clk> <load>
       long clk, load;
       if (!number(p, clk) || !number(p, load)) return error(F("set pins <data> <clk> <load>"));
@@ -512,7 +571,9 @@ class App {
                       : !strcmp_P(key, PSTR("debounce")) ? &cfg_.debounceMs
                       : !strcmp_P(key, PSTR("tap"))      ? &cfg_.tapMs
                       : !strcmp_P(key, PSTR("power"))    ? reinterpret_cast<uint8_t*>(power)
-#if FLATSHIFT_FFB
+                      : !strcmp_P(key, PSTR("rig_link")) ? &cfg_.rigLink
+#if FS_HAS_FFB
+                      : !strcmp_P(key, PSTR("ffb_en"))    ? &cfg_.ffbEnable
                       : !strcmp_P(key, PSTR("ffb_prof"))  ? &cfg_.ffbProfile
                       : !strcmp_P(key, PSTR("ffb_gain"))  ? &cfg_.ffbGain
                       : !strcmp_P(key, PSTR("ffb_max"))   ? &cfg_.ffbMaxPwm
@@ -528,20 +589,36 @@ class App {
     if (v < (target == reinterpret_cast<uint8_t*>(power) ? -100 : 0) || v > 250) return error(F("value out of range"));
     const uint8_t old = *target;
     const uint8_t known = cfg_.pinsKnown;
+    const uint8_t oldChips = cfg_.chips;
     *target = (uint8_t)v;
     // Without shift registers there is nothing to look for, and with new ones
     // the pins have to be found.
     if (target == &cfg_.chips && !v) cfg_.pinsKnown = 1;
     if (target == &cfg_.chips && v && !old && FS_CAN_FIND) cfg_.pinsKnown = 0;
+#if FS_HAS_FFB
+    // Enabling standalone Active FFB when shift registers aren't found yet cleanly switches chips=0 so pins don't clash!
+    if (target == &cfg_.ffbEnable && v && !cfg_.pinsKnown) {
+      cfg_.chips = 0;
+      cfg_.pinsKnown = 1;
+    }
+#endif
     if (!configFits()) {
       *target = old;
       cfg_.pinsKnown = known;
-      return error(F("value out of range"));
+      cfg_.chips = oldChips;
+      return error(F("value out of range or pin in use"));
     }
 #if FS_HAS_BLE
     if (bleOn_) ble_.setPower(cfg_.power);
 #endif
-    applied(target == &cfg_.chips);
+    bool rescan = target == &cfg_.chips;
+#if FS_HAS_FFB
+    if (target == &cfg_.ffbEnable) {
+      rescan = true;
+      pending_ |= SHOW_HELLO;
+    }
+#endif
+    applied(rescan);
   }
 
   bool configFits() const {
@@ -587,16 +664,30 @@ class App {
 
   void applied(bool rescan) {
     saveConfig(cfg_);
-#if FLATSHIFT_FFB
+    if (rescan) startScanning();
+#if FS_HAS_FFB
     ffb_.applyConfig(cfg_);
 #endif
-    if (rescan) startScanning();
     pending_ |= SHOW_CONFIG;
     done(F("set"));
   }
 
-#if FLATSHIFT_FFB
+  void commandTare(char*& p) {
+    long slot;
+    if (!number(p, slot) || slot < 0 || slot >= MAX_CONTROLS) return error(F("tare <slot>"));
+    Control& c = cfg_.controls[slot];
+    if (c.type != CONTROL_PEDAL) return error(F("not a pedal"));
+    const uint16_t cur = controls_.reading((uint8_t)slot);
+    if (cur == c.hi) return error(F("press pedal away from max"));
+    c.lo = cur;
+    saveConfig(cfg_);
+    pending_ |= SHOW_CONTROL << slot;
+    done(F("tare"));
+  }
+
+#if FS_HAS_FFB
   void commandFfb(char*& p) {
+    if (!cfg_.ffbEnable) return error(F("enable Active FFB first"));
     const char* sub = token(p);
     if (!sub) return error(F("ffb zero|test"));
     if (!strcmp_P(sub, PSTR("zero"))) {
@@ -613,6 +704,7 @@ class App {
   }
 
   void commandSim(char*& p) {
+    if (!cfg_.ffbEnable) return;
     long v[7] = {0, 7000, 100, 0, 0, 0, 0};
     for (uint8_t i = 0; i < 7; i++) {
       if (!number(p, v[i])) break;
@@ -633,18 +725,25 @@ class App {
   void dump() {
     if ((!pending_ && !schemaIdx_) || tx_.space() < 320) return;
     if (!pending_) {
-      schemaIdx_ = writeSchemaLine(tx_, schemaIdx_);
+      schemaIdx_ = writeSchemaLine(tx_, schemaIdx_, cfg_);
       return;
     }
     if (pending_ & SHOW_HELLO) {
       pending_ &= ~SHOW_HELLO;
       tx_.print(F("{\"t\":\"hello\",\"fw\":\"FlatShift\",\"ver\":\"" FLATSHIFT_VERSION "\",\"board\":\"" FS_BOARD_NAME
-                  "\",\"prefix\":\"" FS_PIN_PREFIX "\",\"boot\":\""));
+                  "\",\"name\":\""));
+      tx_.print(cfg_.name[0] ? cfg_.name : "FlatShift");
+      tx_.print(F("\",\"prefix\":\"" FS_PIN_PREFIX "\",\"boot\":\""));
       tx_.print(bootReason());
       tx_.print('"');
       field(F("proto"), FLATSHIFT_PROTOCOL);
       field(F("schema"), 1);
-      field(F("ffb"), FLATSHIFT_FFB);
+      field(F("ffb_cap"), FS_HAS_FFB);
+#if FS_HAS_FFB
+      field(F("ffb"), cfg_.ffbEnable);
+#else
+      field(F("ffb"), 0);
+#endif
       field(F("ble"), FS_HAS_BLE);
       field(F("usb"), FS_HAS_USB);
       field(F("canfind"), FS_CAN_FIND);
@@ -665,7 +764,9 @@ class App {
     field(F("debounce"), cfg_.debounceMs);
     field(F("power"), cfg_.power);
     field(F("tap"), cfg_.tapMs);
-#if FLATSHIFT_FFB
+    field(F("rig_link"), cfg_.rigLink);
+#if FS_HAS_FFB
+    field(F("ffb_en"), cfg_.ffbEnable);
     field(F("ffb_prof"), cfg_.ffbProfile);
     field(F("ffb_gain"), cfg_.ffbGain);
     field(F("ffb_max"), cfg_.ffbMaxPwm);
@@ -778,7 +879,7 @@ class App {
       for (uint8_t i = 0; i < AXES; i++) column(controls_.axes[i]);
       for (uint8_t i = 0; i < MAX_CONTROLS; i++) {
         const Control& c = cfg_.controls[i];
-        if (c.type == CONTROL_AXIS || c.type == CONTROL_LADDER)
+        if (c.type == CONTROL_AXIS || c.type == CONTROL_LADDER || c.type == CONTROL_PEDAL)
           column(controls_.reading(i));  // raw, in slot order
         else if (c.type == CONTROL_SHIFTER_XY) {
           column(controls_.reading(i));   // Y raw
@@ -823,8 +924,12 @@ class App {
   TxBuffer<512> tx_;
   Route route_ = ROUTE_NONE;
   Controls controls_;
-#if FLATSHIFT_FFB
+#if FS_HAS_FFB
   FfbEngine ffb_;
+#endif
+#if FS_HAS_RIGLINK
+  uint32_t rigLinkMs_ = 0;
+  bool rigLinkUp_ = false;
 #endif
   Bits raw_, before_, touched_;
   Buttons now_, queued_;

@@ -100,10 +100,7 @@ input[type="range"] { accent-color: var(--ink); cursor: pointer; margin: 6px 0; 
 .toast.good { border-left-color: var(--band-0); }
 .toast.bad { border-left-color: var(--band-1); }
 
-.ffb-toggle { display: inline-flex; align-items: center; gap: 7px; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); font-size: 13px; font-weight: 650; cursor: pointer; user-select: none; }
-.ffb-toggle[hidden] { display: none; }
-.ffb-toggle input { accent-color: var(--band-1); width: 15px; height: 15px; margin: 0; cursor: pointer; }
-.ffb-toggle.active { color: var(--ink); border-color: var(--band-1); background: color-mix(in srgb, var(--band-1) 14%, var(--panel)); }
+input[type="text"] { font: inherit; color: var(--ink); background: var(--dash); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; width: 160px; }
 
 @media (max-width: 700px) { .lamps { border-radius: 14px; } }
 @media (max-width: 460px) { .lamps { --cols: 8 !important; } .facts { grid-template-columns: 1fr; } .facts dt { border: 0; padding-bottom: 0; } .facts dd { margin: 0; padding: 0 0 10px; } }

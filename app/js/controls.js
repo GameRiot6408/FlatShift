@@ -4,8 +4,10 @@
 
 export const TYPE = {
   BUTTON: 1, TOGGLE: 2, ENCODER: 3, SWITCH: 4, LADDER: 5, AXIS: 6, HAT: 7,
-  SHIFTER_XY: 8, SHIFTER_BTN: 9,
+  SHIFTER_XY: 8, SHIFTER_BTN: 9, PEDAL: 10,
 };
+export const PEDAL_ROLES = ['Handbrake / Generic', 'Throttle', 'Brake', 'Clutch'];
+export const PEDAL_CURVES = ['Linear', 'Soft progressive', 'Hydraulic brake', 'Deep trail-brake', 'Quick bite', 'S-curve'];
 export const AXIS_NAMES = ['X', 'Y', 'Z', 'Rx', 'Ry', 'Rz', 'Slider', 'Dial'];
 export const BUTTONS = 60;
 export const UNUSED = 254;
@@ -16,7 +18,9 @@ const PIN = 128;
 
 export const isPin = (src) => src >= PIN && src < UNUSED;
 export const pinOf = (src) => src - PIN;
-export const analog = (c, schema) => c.type === TYPE.AXIS || c.type === TYPE.LADDER || schema?.controls?.get(c.type)?.out === 'axis';
+export const analog = (c, schema) => c.type === TYPE.AXIS || c.type === TYPE.LADDER || (c.type === TYPE.PEDAL && !(c.option & 1)) || schema?.controls?.get(c.type)?.out === 'axis';
+export const isPedal = (c) => c.type === TYPE.PEDAL;
+export const isPedalHx711 = (c) => c.type === TYPE.PEDAL && !!(c.option & 1);
 export const isShifter = (c) => c.type === TYPE.SHIFTER_XY || c.type === TYPE.SHIFTER_BTN;
 
 export const shifterCols = (c) => c.option & 7;
@@ -35,7 +39,8 @@ export const shifterHButtons = (c) => {
 };
 
 export const wires = (c, schema) => {
-  if (c.type === TYPE.AXIS || c.type === TYPE.LADDER) return c.src.slice(0, 1);
+  if (c.type === TYPE.AXIS || c.type === TYPE.LADDER || (c.type === TYPE.PEDAL && !(c.option & 1))) return c.src.slice(0, 1);
+  if (isPedalHx711(c)) return c.src.slice(0, 2);
   if (c.type === TYPE.SHIFTER_XY) return c.src.slice(0, 4).filter((s) => s !== UNUSED);
   if (c.type === TYPE.SHIFTER_BTN) return c.src.filter((s) => s !== UNUSED);
   const def = schema?.controls?.get(c.type);
@@ -58,6 +63,7 @@ export function outputs(c, schema) {
       if (shifterHasSeq(c)) n += shifterPushMode(c) >= SHIFT_PUSH.DOUBLE ? 4 : 2;
       return n;
     }
+    case TYPE.PEDAL: return 0;
     default: {
       const def = schema?.controls?.get(c.type);
       if (!def || def.out === 'axis' || def.out === 'hat') return 0;
@@ -74,7 +80,7 @@ export function readingOffset(controls, targetSlot) {
   for (let i = 0; i < targetSlot; i++) {
     const c = controls[i];
     if (!c) continue;
-    if (analog(c)) off += 1;
+    if (analog(c) || isPedalHx711(c)) off += 1;
     else if (c.type === TYPE.SHIFTER_XY) off += 2;
   }
   return off;
@@ -124,7 +130,7 @@ export function freeButtons(count, chips, controls, control, schema) {
 }
 
 export function freeAxis(controls, schema) {
-  const taken = new Set(controls.filter((c) => c && (c.type === TYPE.AXIS || schema?.controls?.get(c.type)?.out === 'axis')).map((c) => c.out));
+  const taken = new Set(controls.filter((c) => c && (c.type === TYPE.AXIS || c.type === TYPE.PEDAL || schema?.controls?.get(c.type)?.out === 'axis')).map((c) => c.out));
   return AXIS_NAMES.findIndex((_, i) => !taken.has(i));
 }
 
@@ -459,6 +465,33 @@ export const KINDS = [
     },
   },
   {
+    id: 'pedal_adc', minProto: 3, name: 'Pedal / Handbrake (Hall or pot)', about: 'One analog wire with adaptive smoothing, deadzones & response curve',
+    ask: 'Press the pedal all the way down, let it return fully to rest, then press Done.',
+    learner() {
+      const pins = new Analog();
+      return {
+        see(now) {
+          pins.see(now.levels);
+          const p = pins.moving(450);
+          if (!p) return;
+          this.found = `Moved through ${Math.round((p.max - p.min) / 40.95)} % of its range`;
+          this.enough = true;
+          const highRest = p.now - p.min > p.max - p.now;
+          // Default: ADC (0), Linear (0), AutoZero off (0), Medium smoothing (2 << 5 = 64)
+          this.result = [{ type: TYPE.PEDAL, option: 64, deadzone: 2, src: [p.src], mid: 0, lo: highRest ? p.max : p.min, hi: highRest ? p.min : p.max }];
+        },
+      };
+    },
+  },
+  {
+    id: 'pedal_hx711', minProto: 3, name: 'Load-cell Pedal (HX711)', about: 'Two digital wires (DT + SCK) with spike filter, auto-zero & hydraulic curve',
+    ask: 'Pick the DT and SCK pins wired to your HX711 module, then press Add.',
+    hx711Picker: true,
+    learner() {
+      return { see() {}, enough: false };
+    },
+  },
+  {
     id: 'pot', name: 'Pot, slider or analog paddle', about: 'One analog wire',
     ask: 'Move it all the way to both ends. Leave it at the end that should be zero, and press Done.',
     learner() {
@@ -513,6 +546,7 @@ export const KINDS = [
 ];
 
 const KIND_TYPE = {
+  pedal_adc: TYPE.PEDAL, pedal_hx711: TYPE.PEDAL,
   shifter_xy: TYPE.SHIFTER_XY, shifter_btn: TYPE.SHIFTER_BTN, encoder: TYPE.ENCODER,
   switch: TYPE.SWITCH, ladder: TYPE.LADDER, stick: TYPE.AXIS, pot: TYPE.AXIS,
   hat: TYPE.HAT, toggle: TYPE.TOGGLE, button: TYPE.BUTTON,
@@ -608,7 +642,7 @@ export function kindsFor(helloOrProto = 3, schema = null) {
   const custom = [];
   if (schema?.controls) {
     for (const def of schema.controls.values()) {
-      if (def.id < 10) continue;
+      if (def.id < 11) continue;
       custom.push({
         id: `cdef_${def.id}`,
         cdef: def,
@@ -642,7 +676,7 @@ export function place(found, hello, chips, controls, schema = null) {
     if (i >= hello.controls) throw new Error(`This board holds ${hello.controls} controls, and all are used.`);
     const control = { deadzone: 0, lo: 0, mid: 0, hi: 0, option: 0, out: 0, ...c, i };
     const def = schema?.controls?.get(c.type);
-    const isAxisOut = c.type === TYPE.AXIS || def?.out === 'axis';
+    const isAxisOut = c.type === TYPE.AXIS || c.type === TYPE.PEDAL || def?.out === 'axis';
     const isHatOut = c.type === TYPE.HAT || def?.out === 'hat';
     if (isAxisOut) {
       control.out = freeAxis(all, schema);

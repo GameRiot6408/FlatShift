@@ -26,8 +26,11 @@ struct Rig {
     for (auto& p : sim::pins) p = sim::Pin();
     for (auto& g : sim::grounded) g = false;
     for (auto& v : sim::pot) v = -1;
+    for (auto& h : sim::hx711) h = 0;
+    for (auto& hr : sim::hx711Ready) hr = false;
     sim::hiss = [] { return 0; };
     Serial = MockSerial();
+    Serial1 = MockSerial();
     memset(&fs165::hostStore, 0, sizeof(fs165::hostStore));
     if (known) {
       fs165::Config c;
@@ -819,24 +822,62 @@ static void schemaDescribesFirmware() {
   CHECK(has(out, "\"t\":\"sdef\",\"k\":\"chips\""));
   CHECK(has(out, "\"t\":\"sdef\",\"k\":\"debounce\""));
   CHECK(has(out, "\"t\":\"sdef\",\"k\":\"tap\""));
-  CHECK(has(out, "\"t\":\"cdefs\",\"types\":[8,9,"));
+  CHECK(has(out, "\"t\":\"sdef\",\"k\":\"ffb_en\""));
+  CHECK(!has(out, "\"t\":\"sdef\",\"k\":\"ffb_prof\""));  // Dormant FFB hides FFB sliders until enabled!
+  CHECK(has(out, "\"t\":\"cdefs\",\"types\":[10,8,9,"));
   CHECK(has(out, "\"t\":\"schema_end\""));
-#if FLATSHIFT_FFB
-  CHECK(has(out, "\"t\":\"sdef\",\"k\":\"ffb_prof\""));
-  CHECK(has(out, "\"t\":\"sdef\",\"k\":\"ffb_gain\""));
-  CHECK(has(out, "\"t\":\"sdef\",\"k\":\"ffb_lock\""));
-#endif
   // Streaming schema must never delay button reports.
   sim::board.pressed = 1u << 3;
   r.ms(2);
-#if !FLATSHIFT_FFB
   CHECK(r.got().back() == (1u << 3));
-#endif
 }
 
-#if FLATSHIFT_FFB
+static void hx711LoadCellPedalAndRigLink() {
+  Rig r(true);
+  r.ms(20);
+  // Multi-device custom board naming persists across reboots!
+  CHECK(has(r.send("set name Pedals"), "\"ok\""));
+  r.reboot();
+  CHECK(has(r.send("?"), "\"name\":\"Pedals\""));
+
+  // Add HX711 Load-Cell Brake Pedal on DT=GPIO 20 (148), SCK=GPIO 21 (149), Axis Z (out=2), Hydraulic curve (curve=2 -> opt = 1 | (2<<1) = 5), role=Brake (mid=2)
+  // Packed rest=16384 (raw=0), full=18384 (raw=1024000)
+  CHECK(r.control("0 10 2 5 0 16384 2 18384 148 149"));
+  // Add ADC Clutch Pedal on GPIO 1 (129), Axis Rx (out=3), Linear (opt=0), role=Clutch (mid=3), lo=200, hi=3800
+  CHECK(r.control("1 10 3 0 0 200 3 3800 129"));
+  // Add ADC Throttle Pedal on GPIO 2 (130), Axis Ry (out=4), Linear (opt=0), role=Throttle (mid=1), lo=200, hi=3800
+  CHECK(r.control("2 10 4 0 0 200 1 3800 130"));
+
+  // Feed 50% load on HX711 (raw = 512000 -> packed 17384); hydraulic curve: 0.3*0.5 + 0.7*0.25 = 0.325 (~1331/4095!)
+  sim::hx711[20] = 512000;
+  sim::hx711Ready[20] = true;
+  r.ms(15);
+  CHECK(r.axis(2) > 1200 && r.axis(2) < 1460);
+
+  // Glitch spike rejection (>50% jump in 1 sample is ignored!)
+  sim::hx711[20] = 3000000;
+  sim::hx711Ready[20] = true;
+  r.ms(10);
+  CHECK(r.axis(2) < 1600);
+
+  // Hardware Rig Link TX: enable on Pedals board -> streams live Clutch% & Throttle% out Serial1!
+  sim::pot[1] = 2000;  // Clutch 50%
+  sim::pot[2] = 3800;  // Throttle 100%
+  CHECK(has(r.send("set rig_link 1"), "\"ok\""));
+  Serial1.tx.clear();
+  r.ms(60);
+  CHECK(has(Serial1.tx, "sim 2000 7000 50 100 40 1 0\n"));
+
+  // Live Tare zeroes HX711 rest reading cleanly!
+  sim::hx711[20] = 102400;  // packed 16584
+  sim::hx711Ready[20] = true;
+  r.ms(15);
+  CHECK(has(r.send("tare 0"), "\"ok\""));
+  CHECK(r.app->config().controls[0].lo == 16584);
+}
+
+#if FS_HAS_FFB
 static uint16_t ffbRaw(float deg) {
-  // 8.0:1 gear ratio: motor deg = deg * 8.0 -> counts = deg * 8 * 4096 / 360
   int32_t c = 2048 + (int32_t)(deg * 8.0f * (4096.0f / 360.0f));
   return (uint16_t)((c % 4096 + 4096) % 4096);
 }
@@ -844,60 +885,77 @@ static uint16_t ffbRaw(float deg) {
 static void activeForceFeedbackEngine() {
   Rig r(true);
   r.ms(20);
+  // 0. Starts completely DORMANT (0 pins claimed, ffb=0, ffb_cap=1, rejects ffb commands until enabled!)
+  CHECK(has(r.send("?"), "\"ffb_cap\":1,\"ffb\":0"));
+  CHECK(has(r.send("ffb test"), "\"err\""));
+  CHECK(!r.app->ffb().enabled());
+
+  // Conflict protection: shift registers currently use GPIO 5/4/7 (FFB pins!) -> enabling FFB must cleanly fail until chips=0 or pins moved!
+  CHECK(has(r.send("set ffb_en 1"), "\"err\""));
+  CHECK(has(r.send("set chips 0"), "\"ok\""));
+  CHECK(has(r.send("set ffb_en 1"), "\"ok\""));
+  CHECK(r.app->ffb().enabled());
   CHECK(has(r.send("?"), "\"ffb\":1"));
+  // Once enabled, schema dynamically reveals FFB sliders!
+  std::string ffbSchema = r.send("schema");
+  for (int i = 0; i < 30 && !has(ffbSchema, "\"t\":\"schema_end\""); i++) {
+    Serial.tx.clear();
+    r.ms(5);
+    ffbSchema += Serial.tx;
+  }
+  CHECK(has(ffbSchema, "\"t\":\"sdef\",\"k\":\"ffb_prof\""));
+
   auto& ffb = r.app->ffb();
   auto tick = [&](float yDeg, float xDeg, bool push) {
     r.ms(1);
     ffb.step(millis(), ffbRaw(yDeg), ffbRaw(xDeg), push);
   };
 
-  // 1. Racecar Dogbox THONK: opposing wall before 8 deg detent, then REVERSES polarity to actively slam into slot past 8 deg!
+  // 1. Racecar Dogbox THONK + strict zero-fighting X-motor cutout inside |Y| > 5 deg
   CHECK(has(r.send("set ffb_prof 2"), "\"ok\""));
   CHECK(has(r.send("set ffb_gain 100"), "\"ok\""));
   CHECK(has(r.send("set ffb_vib 0"), "\"ok\""));
   tick(0.0f, 0.0f, false);
   tick(6.0f, 0.0f, false);
-  CHECK(ffb.snapshot().pwmY < -200);   // Steep breakaway resistance opposing forward push!
-  CHECK(ffb.snapshot().pwmX == 0);     // Strict ZERO-FIGHTING rule: X-motor drops to 0% inside |Y| > 5 deg!
+  CHECK(ffb.snapshot().pwmY < -200);
+  CHECK(ffb.snapshot().pwmX == 0);
   tick(10.5f, 0.0f, false);
-  CHECK(ffb.snapshot().pwmY > 300);    // Active over-center THONK pull-in toward slot stop!
+  CHECK(ffb.snapshot().pwmY > 300);
 
-  // 2. Neutral X-centering works when |Y| <= 5 deg
+  // 2. Neutral X-centering when |Y| <= 5 deg
   tick(0.0f, 14.0f, false);
-  CHECK(ffb.snapshot().pwmX < 0);      // Pulls back toward Col 2 (0 deg)
+  CHECK(ffb.snapshot().pwmX < 0);
 
   // 3. Clutch Lockout + 40 Hz Gear Grinding + HID suppression + Missed-Shift Kick-Out!
-  r.send("sim 4500 7000 0 20 80 2 0"); // 4500 RPM, 0% clutch, 80 km/h -> locked out!
+  r.send("sim 4500 7000 0 20 80 2 0");
   tick(0.0f, 0.0f, false);
   tick(9.0f, 0.0f, false);
   CHECK(ffb.snapshot().lockedOut);
   CHECK(ffb.snapshot().grinding);
-  CHECK(ffb.snapshot().gear == -1);    // HID gear suppressed!
-  // Check 40 Hz bipolar grind modulation (guaranteed opposite half-periods of 25 ms wave)
+  CHECK(ffb.snapshot().gear == -1);
   const uint32_t tAlign = millis() - (millis() % 25) + 25;
   ffb.step(tAlign + 5, ffbRaw(9.0f), ffbRaw(0.0f), false);
   const int16_t pA = ffb.snapshot().pwmY;
   ffb.step(tAlign + 18, ffbRaw(9.0f), ffbRaw(0.0f), false);
   const int16_t pB = ffb.snapshot().pwmY;
   CHECK(pA != pB);
-  // Force past 11.5 deg while locked out -> triggers active missed-shift kick-out toward neutral!
   tick(12.5f, 0.0f, false);
   CHECK(ffb.snapshot().kickingOut);
   CHECK(ffb.snapshot().pwmY < -400);
   CHECK(ffb.snapshot().gear == -1);
 
-  // 4. Press Clutch (100%) -> engages Gear 3 (Col 2 Front = index 2) + Layer 2 Hands-Free Push-Down Latch!
-  r.ms(130);  // let 110 ms kickout expire
+  // 4. Press Clutch (100%) -> engages Gear 3 + Layer 2 Hands-Free Latch!
+  r.ms(130);
   r.send("sim 4500 7000 100 0 80 2 0");
-  tick(0.0f, 0.0f, true);   // Push down in neutral
-  tick(13.0f, 0.0f, true);  // Enter Gear 3 pushed down -> latched!
-  tick(13.0f, 0.0f, false); // Release push-down while in gear -> MUST stay latched!
+  tick(0.0f, 0.0f, true);
+  tick(13.0f, 0.0f, true);
+  tick(13.0f, 0.0f, false);
   CHECK(ffb.snapshot().gear == 2);
   CHECK(ffb.snapshot().pushLatched);
   r.ms(5);
-  CHECK(r.buttons() == (1ull << 10));  // Button 8 + 2 = 10 (Layer 2 Gear 3)!
+  CHECK(r.buttons() == (1ull << 10));
 
-  // 5. PLA-Safe Thermal Stall Taper: sustained stall ramps heat -> 1000 and tapers continuous PWM!
+  // 5. PLA-Safe Thermal Stall Taper
   CHECK(has(r.send("set ffb_max 35"), "\"ok\""));
   r.send("sim 4500 7000 0 20 80 2 0");
   tick(0.0f, 0.0f, false);
@@ -906,14 +964,16 @@ static void activeForceFeedbackEngine() {
     ffb.step(tHeat0 + dt, ffbRaw(8.5f), ffbRaw(0.0f), false);
   }
   CHECK(ffb.snapshot().heat >= 800);
-  CHECK(abs(ffb.snapshot().pwmY) <= 400);  // Safely tapered well below full stall for PLA!
+  CHECK(abs(ffb.snapshot().pwmY) <= 400);
 
-  // 6. Software Sequential mode: holds X centered and fires Seq+ on pull-back
+  // 6. Software Sequential + clean disable back to dormant
   CHECK(has(r.send("set ffb_seq 1"), "\"ok\""));
   tick(0.0f, 10.0f, false);
   CHECK(ffb.snapshot().pwmX < -50);
   tick(-12.0f, 0.0f, false);
   CHECK(ffb.snapshot().gear == 101);
+  CHECK(has(r.send("set ffb_en 0"), "\"ok\""));
+  CHECK(!r.app->ffb().enabled());
 }
 #endif
 
@@ -931,15 +991,14 @@ int main() {
       {"long radio stall", longStallEndsRight},
       {"reconnect", reconnectSendsPresentOnly},
       {"loose wire", looseWireReleasesEverything},
-#if !FLATSHIFT_FFB
       {"finds every wiring", findsEveryWiring},
       {"finds pins on release", findsOnRelease},
       {"finds pins after late power", findWaitsForPower},
-#endif
       {"settings", settingsPersist},
       {"firmware UI schema", schemaDescribesFirmware},
-#if FLATSHIFT_FFB
-      {"active racecar FFB engine", activeForceFeedbackEngine},
+      {"HX711 load-cell pedal, naming & Rig Link", hx711LoadCellPedalAndRigLink},
+#if FS_HAS_FFB
+      {"dormant-to-active racecar FFB engine", activeForceFeedbackEngine},
 #endif
       {"frozen web page", webPageNeverBlocksButtons},
       {"encoders", encoders},

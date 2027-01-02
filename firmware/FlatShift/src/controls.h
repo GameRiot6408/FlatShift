@@ -8,6 +8,7 @@
 #pragma once
 
 #include "chain.h"
+#include "hx711.h"
 #include "inputs.h"
 #include "report.h"
 
@@ -35,8 +36,11 @@ enum : uint8_t {
   CONTROL_HAT = 7,          // four inputs: up, right, down, left
   CONTROL_SHIFTER_XY = 8,   // 2-axis analog H/Seq shifter (Hall/pot) + optional push-down & mode
   CONTROL_SHIFTER_BTN = 9,  // switch/A3144/74HC165 H/Seq shifter + optional push-down & mode
+  CONTROL_PEDAL = 10,       // Pedal / handbrake: ADC Hall/pot (1 pin) or HX711 load cell (2 pins DT,SCK) + curves & adaptive filter
   CONTROL_TYPES
 };
+enum : uint8_t { PEDAL_ADC = 0, PEDAL_HX711 = 1 };
+enum : uint8_t { PEDAL_ROLE_GENERIC = 0, PEDAL_ROLE_THROTTLE = 1, PEDAL_ROLE_BRAKE = 2, PEDAL_ROLE_CLUTCH = 3 };
 enum : uint8_t { TURN_HOLD = 0, TURN_UP_DOWN = 1, TURN_TAP = 2 };  // options for both rotary switches
 
 // Shared option bit layout for CONTROL_SHIFTER_XY and CONTROL_SHIFTER_BTN:
@@ -68,7 +72,8 @@ struct Control {
     while (n < MAX_POSITIONS && src[n] != NONE) n++;
     return n;
   }
-  bool analog() const { return type == CONTROL_LADDER || type == CONTROL_AXIS; }
+  bool analog() const { return type == CONTROL_LADDER || type == CONTROL_AXIS || (type == CONTROL_PEDAL && (option & 1) == PEDAL_ADC); }
+  bool pedalHx711() const { return type == CONTROL_PEDAL && (option & 1) == PEDAL_HX711; }
   bool shifter() const { return type == CONTROL_SHIFTER_XY || type == CONTROL_SHIFTER_BTN; }
 
   uint8_t pushMode() const { return (uint8_t)((option >> 3) & 3); }
@@ -118,11 +123,13 @@ struct Control {
   uint8_t wireSlots() const {
     if (type == CONTROL_OFF) return 0;
     if (analog()) return 1;
+    if (pedalHx711()) return 2;
     if (type == CONTROL_SHIFTER_XY) return 4;
     return sources();
   }
   bool slotIsAnalog(uint8_t k) const {
     if (analog()) return k == 0;
+    if (pedalHx711()) return false;  // HX711 uses 2 digital pins (DT, SCK)
     if (type == CONTROL_SHIFTER_XY) {
       if (k == 0 || k == 1) return true;
       if (k == 2) return shifterPushAnalog();
@@ -135,7 +142,7 @@ struct Control {
     return false;
   }
   bool hasAnalog() const {
-    if (analog() || type == CONTROL_SHIFTER_XY) return true;
+    if (analog() || pedalHx711() || type == CONTROL_SHIFTER_XY) return true;
     return type == CONTROL_SHIFTER_BTN && (shifterPushAnalog() || shifterModeAnalog());
   }
 
@@ -187,6 +194,13 @@ static inline bool controlValid(const Control& c) {
       if (dn >= g || c.lo >= g || dn == c.lo) return false;
     }
     if (c.out + c.outputs() > BUTTONS) return false;
+  } else if (c.type == CONTROL_PEDAL) {
+    const uint8_t need = c.pedalHx711() ? 2 : 1;
+    if (n != need || c.out >= AXES || c.deadzone > 40 || c.mid > PEDAL_ROLE_CLUTCH) return false;
+    if (((c.option >> 1) & 7) > 5) return false;
+    if (c.lo == c.hi) return false;
+    if (!c.pedalHx711() && (c.lo > AXIS_MAX || c.hi > AXIS_MAX)) return false;
+    if (c.pedalHx711() && (c.lo > 32767 || c.hi > 32767 || c.src[0] < PIN_SOURCE || c.src[1] < PIN_SOURCE)) return false;
   } else {
     uint8_t need = 1;
     if (c.type == CONTROL_ENCODER) need = 2;
@@ -269,6 +283,18 @@ class Controls {
         s.reading4 = c.shifterModeAnalog() ? c.shifterModeRest() : AXIS_MID;
       }
 
+      if (c.pedalHx711()) {
+        const uint8_t dt = (uint8_t)(c.src[0] - PIN_SOURCE);
+        const uint8_t sck = (uint8_t)(c.src[1] - PIN_SOURCE);
+        halClaim(dt);
+        halClaim(sck);
+        hx711Begin(dt, sck);
+        s.reading = c.lo;
+        axes[c.out] = 0;
+        continue;
+      }
+      if (c.type == CONTROL_PEDAL) axes[c.out] = 0;
+
       const uint8_t ws = c.wireSlots();
       for (uint8_t k = 0; k < ws; k++) {
         const uint8_t src = c.src[k];
@@ -313,11 +339,28 @@ class Controls {
         nextAnalog_ = (uint8_t)((idx + 1) % MAX_CONTROLS);
       }
       State& s = state_[idx];
+      if (c.pedalHx711()) {
+        if (sub != 0) continue;
+        const uint8_t dt = (uint8_t)(c.src[0] - PIN_SOURCE);
+        const uint8_t sck = (uint8_t)(c.src[1] - PIN_SOURCE);
+        int32_t raw24 = 0;
+        if (hx711Read(dt, sck, raw24)) {
+          s.arrived = nowMs;
+          pedalSample(c, s, hx711Pack(raw24), nowMs);
+        } else if (s.phase && (uint16_t)(nowMs - s.arrived) >= 600) {
+          // Stuck HX711 auto-recovery (from HeelToe): never freezes other sensors.
+          hx711Reset(sck);
+          s.arrived = nowMs;
+        }
+        return;
+      }
       if (c.analog()) {
         if (sub != 0) continue;
         s.reading = halAnalogRead((uint8_t)(c.src[0] - PIN_SOURCE));
         if (c.type == CONTROL_AXIS)
           axis(c, s);
+        else if (c.type == CONTROL_PEDAL)
+          pedalSample(c, s, s.reading, nowMs);
         else
           ladder(c, s, nowMs);
         return;
@@ -392,6 +435,18 @@ class Controls {
   uint16_t reading(uint8_t i) const { return state_[i].reading; }
   uint16_t readingX(uint8_t i) const { return state_[i].reading2; }
 
+  // Returns live pedal percentage (0..100) for a given role (1=Throttle, 2=Brake, 3=Clutch), or -1 if unassigned.
+  int8_t pedalPercent(uint8_t role) const {
+    if (!list_) return -1;
+    for (uint8_t i = 0; i < MAX_CONTROLS; i++) {
+      const Control& c = list_[i];
+      if (c.type == CONTROL_PEDAL && c.mid == role) {
+        return (int8_t)(((uint32_t)axes[c.out] * 100u + 2047u) / AXIS_MAX);
+      }
+    }
+    return -1;
+  }
+
  private:
   static const int8_t MAX_QUEUE = 10;
   static const uint8_t LADDER_SETTLE_MS = 15;
@@ -416,6 +471,7 @@ class Controls {
     uint16_t reading3;  // Shifter: analog Push-Down raw
     uint16_t reading4;  // Shifter: analog Mode SEQ raw
     float filtered;
+    float zeroShift;    // Pedal auto-zero load-cell drift compensation
   };
 
   static bool readModifier(const Control& c, State& s, const Bits& settled, bool isMode) {
@@ -706,6 +762,75 @@ class Controls {
     const int16_t change = (int16_t)(now - shown);
     // Ignore flicker, but always reach the ends and the centre.
     if (change > 5 || change < -5 || now == 0 || now == AXIS_MAX || now == AXIS_MID) shown = now;
+  }
+
+  // Ported from HeelToe: spike filter + adaptive steady-hold/fast-stab smoothing + auto-zero drift + 6 curves!
+  void pedalSample(const Control& c, State& s, uint16_t x, uint16_t nowMs) {
+    const float span = (float)c.hi - (float)c.lo;
+    const float absSpan = span < 0 ? -span : span;
+    if (absSpan < 1.0f) return;
+
+    // 1. Load-cell glitch spike rejection: wait one sample if a jump exceeds 50% of travel.
+    if (c.pedalHx711() && s.phase && !(s.shiftFlags & 1)) {
+      const float jump = (float)x - (float)s.reading;
+      if ((jump < 0 ? -jump : jump) > absSpan * 0.5f) {
+        s.shiftFlags |= 1;
+        return;
+      }
+    }
+    s.shiftFlags &= (uint8_t)~1;
+    s.reading = x;
+
+    // 2. Adaptive steady-hold / fast-stab filter (smooth while resting, zero lag on sharp stab).
+    if (!s.phase) {
+      s.phase = 1;
+      s.filtered = (float)x;
+      s.zeroShift = 0.0f;
+      s.since = nowMs;
+    } else {
+      const uint8_t sm = (uint8_t)((c.option >> 5) & 3);  // 0=off, 1=light, 2=med, 3=heavy
+      static const float BASE_A[4] = {1.0f, 0.28f, 0.12f, 0.05f};
+      const float err = (float)x - s.filtered;
+      const float band = absSpan * 0.02f;
+      float e = band > 0 ? (err < 0 ? -err : err) / band : 1.0f;
+      if (e > 1.0f) e = 1.0f;
+      const float a = BASE_A[sm];
+      s.filtered += (a + (1.0f - a) * e * e) * err;
+    }
+
+    // 3. Optional load-cell auto-zero drift trim (within 3% of zero after 2 s rest).
+    if (c.option & 0x10) {
+      const float off = s.filtered - (float)c.lo - s.zeroShift;
+      if ((off < 0 ? -off : off) < absSpan * 0.03f) {
+        if ((uint16_t)(nowMs - s.since) >= 2000) {
+          s.zeroShift += off * 0.01f;
+          const float lim = absSpan * 0.05f;
+          if (s.zeroShift > lim) s.zeroShift = lim;
+          if (s.zeroShift < -lim) s.zeroShift = -lim;
+        }
+      } else {
+        s.since = nowMs;
+      }
+    } else {
+      s.zeroShift = 0.0f;
+    }
+
+    // 4. Normalize + deadzone + fast curve (no heavy powf() on AVR!).
+    const float edge = c.deadzone * 0.01f;
+    float v = (s.filtered - s.zeroShift - (float)c.lo) / span;
+    v = (v - edge) / (1.0f - 2.0f * edge);
+    if (v < 0.0f) v = 0.0f;
+    if (v > 1.0f) v = 1.0f;
+
+    const uint8_t curve = (uint8_t)((c.option >> 1) & 7);
+    if (curve == 1) v = 0.65f * v + 0.35f * v * v;                       // Soft progressive
+    else if (curve == 2) v = 0.30f * v + 0.70f * v * v;                  // Hydraulic progressive
+    else if (curve == 3) v = 0.50f * v * v + 0.50f * v * v * v;          // Deep trail-brake
+    else if (curve == 4) { const float inv = 1.0f - v; v = 1.0f - inv * inv; }  // Quick-bite digressive
+    else if (curve == 5) v = v * v * (3.0f - 2.0f * v);                  // S-curve
+
+    const uint16_t outVal = (uint16_t)(v * AXIS_MAX + 0.5f);
+    axes[c.out] = outVal;
   }
 
   static void hat(const State& s, const Bits& settled, Buttons& out) {

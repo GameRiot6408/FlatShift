@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The list of controls, live shifter gate visualizer, and adding one by moving it.
 import {
-  AXIS_NAMES, BUTTONS, SHIFT_FLAGS, SHIFT_PUSH, TYPE, UNUSED,
-  applyShifterModifier, command, freeButtons, isPin, isShifter, kindsFor, learnModifier,
+  AXIS_NAMES, BUTTONS, PEDAL_CURVES, PEDAL_ROLES, SHIFT_FLAGS, SHIFT_PUSH, TYPE, UNUSED,
+  applyShifterModifier, command, freeButtons, isPedal, isPedalHx711, isPin, isShifter, kindsFor, learnModifier,
   outputs, pinOf, place, readingOffset, shifterCols, shifterGears, shifterHButtons,
   shifterHasSeq, shifterLabels, shifterModeAnalog, shifterModeWire, shifterPushAnalog,
   shifterPushMode, shifterPushWire, snapshot, wires,
@@ -15,6 +15,7 @@ const NAMES = {
   [TYPE.SWITCH]: 'Rotary switch', [TYPE.LADDER]: 'Rotary switch', [TYPE.AXIS]: 'Pot', [TYPE.HAT]: 'D-pad',
   [TYPE.SHIFTER_XY]: 'H / Sequential shifter (2-axis)',
   [TYPE.SHIFTER_BTN]: 'H / Sequential shifter (switches)',
+  [TYPE.PEDAL]: 'Pedal / Handbrake',
 };
 const HAT = ['Up', 'Up right', 'Right', 'Down right', 'Down', 'Down left', 'Left', 'Up left', ''];
 
@@ -37,11 +38,14 @@ export function createControls(root, board, send) {
     ].join(', ');
   };
   // Analog pins nothing else is using.
-  const freeAnalog = () => {
+  const freePins = (onlyAdc = false) => {
     const taken = new Set(list().flatMap((c) => wires(c, board.schema)).filter(isPin).map(pinOf));
     if (board.cfg.chips) for (const p of [board.cfg.data, board.cfg.clk, board.cfg.load]) taken.add(p);
-    return board.hello.adc.filter((p) => !taken.has(p)).map(pinName);
+    if (board.cfg.ffb_en) for (const p of [4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 17, 18]) taken.add(p);
+    const pool = onlyAdc ? board.hello.adc : board.hello.pins;
+    return pool.filter((p) => !taken.has(p));
   };
+  const freeAnalog = () => freePins(true).map(pinName);
 
   function change(c, patch) {
     const next = { ...c, ...patch };
@@ -215,10 +219,30 @@ export function createControls(root, board, send) {
     if (c.type === TYPE.TOGGLE) {
       parts.push(select('Flipping it taps', [[0, 'the same button both ways'], [1, 'one button for on, one for off']], c.option, (option) => change(c, { option })));
     }
+    if (isPedal(c)) {
+      const curve = (c.option >> 1) & 7;
+      const autoZero = (c.option >> 4) & 1;
+      const smooth = (c.option >> 5) & 3;
+      const liveRaw = () => board.readings[readingOffset(board.controls, c.i)];
+      parts.push(
+        select('Role', PEDAL_ROLES.map((t, i) => [i, t]), c.mid ?? 0, (mid) => change(c, { mid })),
+        select('Curve', PEDAL_CURVES.map((t, i) => [i, t]), curve, (v) => change(c, { option: (c.option & ~0x0E) | (v << 1) })),
+        select('Smoothing', [[0, 'Off'], [1, 'Light'], [2, 'Medium'], [3, 'Heavy']], smooth, (v) => change(c, { option: (c.option & ~0x60) | (v << 5) })),
+        select('Auto-zero drift', [[0, 'Off'], [1, 'On']], autoZero, (v) => change(c, { option: v ? (c.option | 0x10) : (c.option & ~0x10) })),
+        select('Dead zone', [...new Set([0, 2, 5, 8, 12, 20, c.deadzone])].sort((a, b) => a - b).map((n) => [n, `${n} %`]), c.deadzone, (deadzone) => change(c, { deadzone })),
+        h('button', { class: 'btn', text: 'Set rest (0%)', onclick: () => send(`tare ${c.i}`) }),
+        h('button', { class: 'btn', text: 'Set max (100%)', onclick: () => {
+          const r = liveRaw();
+          if (r !== undefined && r !== c.lo) change(c, { hi: r });
+          else toast('Press the pedal firmly before clicking Set max.', 'bad');
+        } }),
+        flip('Reverse', { lo: c.hi, hi: c.lo }),
+      );
+    }
     const def = board.schema?.controls?.get(c.type);
     if (def?.ext) parts.push(...schemaOptionWidgets(c, def.ext));
-    if (c.type >= 10 && def?.o) parts.push(...schemaOptionWidgets(c, def.o));
-    const isAxisOut = c.type === TYPE.AXIS || def?.out === 'axis';
+    if (c.type >= 11 && def?.o) parts.push(...schemaOptionWidgets(c, def.o));
+    const isAxisOut = c.type === TYPE.AXIS || isPedal(c) || def?.out === 'axis';
     const isHatOut = c.type === TYPE.HAT || def?.out === 'hat';
     if (c.type === TYPE.AXIS) {
       parts.push(
@@ -275,13 +299,14 @@ export function createControls(root, board, send) {
   function row(c) {
     const def = board.schema?.controls?.get(c.type);
     const n = outputs(c, board.schema);
-    const isAxisOut = c.type === TYPE.AXIS || def?.out === 'axis' || def?.v === 'axis';
+    const isAxisOut = c.type === TYPE.AXIS || isPedal(c) || def?.out === 'axis' || def?.v === 'axis';
     const isHatOut = c.type === TYPE.HAT || def?.out === 'hat' || def?.v === 'hat';
     const what = isAxisOut ? `Axis ${AXIS_NAMES[c.out] ?? c.out}`
       : isHatOut ? 'D-pad'
         : n > 1 ? `Buttons ${c.out + 1} ${n > 2 ? 'to' : 'and'} ${c.out + n}`
           : n === 1 ? `Button ${c.out + 1}` : 'Custom';
-    const title = c.type === TYPE.AXIS && c.option ? 'Joystick' : (def?.n || NAMES[c.type] || `Control #${c.type}`);
+    const pedalTitle = isPedal(c) ? `${PEDAL_ROLES[c.mid] || 'Pedal'} (${isPedalHx711(c) ? 'HX711 load cell' : 'Hall / pot'})` : null;
+    const title = pedalTitle || (c.type === TYPE.AXIS && c.option ? 'Joystick' : (def?.n || NAMES[c.type] || `Control #${c.type}`));
     const value = h('output');
     const fill = h('i');
     const gate = isShifter(c) ? buildGateViz(c) : null;
@@ -348,7 +373,7 @@ export function createControls(root, board, send) {
   function begin(kind) {
     learning = { kind, learner: kind.learner() };
     choosing = false;
-    send('learn 1');
+    if (!kind.hx711Picker) send('learn 1');
     draw();
   }
 
@@ -383,12 +408,41 @@ export function createControls(root, board, send) {
     const hasShifter = supportsShifter(hello, schema);
     const waiting = !!(live && live.status & (STATUS.FINDING | STATUS.FAULT));
     const parts = [
-      h('h2', { text: hasShifter ? 'Encoders, switches, pots, joysticks and shifters' : 'Encoders, switches, pots and joysticks' }),
-      h('p', { text: 'Buttons on the shift registers work without any setup. Add anything else here: pick what it is, move it, and FlatShift finds its wires.' }),
+      h('h2', { text: hasShifter ? 'Pedals, shifters, encoders, switches, pots and joysticks' : 'Encoders, switches, pots and joysticks' }),
+      h('p', { text: 'Nothing runs until you assign it. Add only the hardware plugged into this board — pick what it is, move it, and FlatShift finds its wires.' }),
     ];
     rows = [];
-    if (learning) {
-      const analogKind = ['ladder', 'stick', 'pot', 'shifter_xy'].includes(learning.kind.id)
+    if (learning && learning.kind.hx711Picker) {
+      const avail = freePins(false);
+      if (avail.length < 2) {
+        parts.push(h('div', { class: 'learning' },
+          h('b', { text: learning.kind.name }),
+          h('p', { class: 'ask', text: 'Need 2 free digital pins for DT and SCK.' }),
+          h('button', { class: 'btn', text: 'Cancel', onclick: () => { learning = null; draw(); } })));
+      } else {
+        let dt = avail[0], sck = avail[1], role = 2; // default Brake
+        const opts = avail.map((p) => [p, pinName(p)]);
+        const addBtn = h('button', {
+          class: 'btn primary', text: 'Add load-cell pedal',
+          onclick: () => {
+            if (dt === sck) return toast('DT and SCK must be two different pins.', 'bad');
+            // HX711 (1) + Hydraulic curve (2 << 1 = 4) + AutoZero (16) + Medium smooth (64) = 85
+            learning.learner.result = [{ type: TYPE.PEDAL, option: 85, deadzone: 2, lo: 16384, mid: role, hi: 18384, src: [128 + dt, 128 + sck] }];
+            finish();
+          },
+        });
+        parts.push(h('div', { class: 'learning' },
+          h('b', { text: learning.kind.name }),
+          h('p', { class: 'ask', text: learning.kind.ask }),
+          h('div', { class: 'row' },
+            select('DT (DOUT) pin', opts, dt, (v) => { dt = v; }),
+            select('SCK pin', opts, sck, (v) => { sck = v; }),
+            select('Pedal role', PEDAL_ROLES.map((t, i) => [i, t]), role, (v) => { role = v; })),
+          h('p', { class: 'note', text: 'After adding, leave your foot off the pedal and click Set rest (0%), then push firmly and click Set max (100%).' }),
+          h('div', { class: 'row' }, addBtn, h('button', { class: 'btn', text: 'Cancel', onclick: () => { learning = null; draw(); } }))));
+      }
+    } else if (learning) {
+      const analogKind = ['ladder', 'stick', 'pot', 'pedal_adc', 'shifter_xy'].includes(learning.kind.id)
         || ['analog_one', 'analog_two', 'ladder', 'stick', 'pot', 'shifter_xy'].includes(learning.kind.cdef?.lr);
       ask = h('p', { class: 'ask', 'aria-live': 'polite', text: learning.learner.ask || learning.kind.ask });
       found = h('p', { class: 'note' });

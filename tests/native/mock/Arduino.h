@@ -61,6 +61,8 @@ inline Board board;
 inline Pin pins[64];
 inline bool grounded[64];  // a closed switch to ground
 inline int pot[64];        // a voltage on the pin 0..4095, or -1
+inline int32_t hx711[64];  // simulated 24-bit HX711 value keyed by DT pin
+inline bool hx711Ready[64];
 inline std::function<int()> hiss = [] { return 0; };  // analog noise
 inline uint32_t fights = 0;  // two outputs driving one wire to different levels
 
@@ -150,3 +152,4 @@ class MockSerial : public Print {
 };
 
 inline MockSerial Serial;
+inline MockSerial Serial1;
