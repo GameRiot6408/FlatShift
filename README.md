@@ -1,136 +1,155 @@
+<div align="center">
+
+<img src="app/icons/icon.svg" width="84" alt="">
+
 # FlatShift
 
-Firmware that turns a DIY steering wheel or button box into a fast, dependable game controller, over **Bluetooth** or **USB**. Buttons, encoders, 6 and 12 position switches, toggles, D-pads, pots, paddles and joysticks, on 74HC165 shift registers or straight on the board's pins. It works out the wiring by itself.
+**One unified, dormant-until-assigned firmware & web configurator for DIY sim racing wheels, load-cell/Hall pedals, H/Sequential shifters, and active force-feedback shifters.**
 
-**[Open the setup page](https://gameriot6408.github.io/FlatShift/)** in Chrome or Edge to install it and test your buttons.
+[![Web Configurator](https://img.shields.io/badge/Setup_Page-Open_in_Browser-E8C37A?labelColor=26292F)](https://gameriot6408.github.io/FlatShift/)
+[![Release](https://img.shields.io/github/v/release/GameRiot6408/FlatShift?include_prereleases&color=3FB27F&labelColor=26292F)](https://github.com/GameRiot6408/FlatShift/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/GameRiot6408/FlatShift/ci.yml?label=CI&labelColor=26292F)](https://github.com/GameRiot6408/FlatShift/actions)
+[![License: GPL v3](https://img.shields.io/badge/licence-GPL_v3-C9CDD3?labelColor=26292F)](LICENSE)
 
 ![The setup page with several buttons lit at once](docs/img/page.png)
 
-> **Early release (0.10.0).** Tested on a computer against simulated wiring, and compiled for every board below. It has not been confirmed on real boards yet. Please [say how it goes](https://github.com/GameRiot6408/FlatShift/issues/new).
+</div>
+
+FlatShift turns any ESP32, RP2040/RP2350, or Pro Micro (`ATmega32U4`) into a rock-solid **USB** or **Bluetooth LE** sim racing controller — whether you want **one dedicated board per peripheral** (e.g., an ESP32-S3 shifter + Pro Micro pedals + ESP32-C3 wireless wheel side by side) or **everything combined on a single microcontroller**.
+
+- **One binary per board, zero bloat while idle.** Nothing runs and zero pins are reserved until you assign hardware in the configurator.
+- **Self-describing firmware UI (`schema`).** New firmware features and sliders appear in the configurator automatically without needing a web-app update.
+- **Auto-wired by moving it.** Press **Add a control**, move a pedal, switch, encoder, or shifter, and FlatShift finds its pins, range, and order by itself.
+- **Works standalone or inside [OpenFFBridge](https://github.com/GameRiot6408/OpenFFBridge).** Install the FlatShift Configurator offline directly from OpenFFBridge's **Addons** tab, and let OpenFFBridge stream live game telemetry to your Active FFB shifter with zero SimHub required.
+
+**[Open the setup page](https://gameriot6408.github.io/FlatShift/)** in Chrome or Edge to flash (Stable or Beta) and configure your boards.
+
+---
 
 ## What you can connect
 
 | Control | Wires | What the game sees |
 |---|---|---|
-| Button | A shift register input, or a pin | A button |
-| Rotary encoder | Two | One button tap per click, a different button each way |
-| Rotary switch, up to 12 positions | One per position, or one analog pin with a resistor ladder | A button held per position, a tap per position, or taps up and down |
-| Toggle switch | One | A tap on every flip, or separate buttons for on and off |
-| D-pad, 5-way or funky switch | Four, plus its push button | The D-pad, in 8 directions |
-| Joystick | Two analog pins | Two axes with a centre dead zone |
-| Pot, slider, analog paddle, handbrake | One analog pin | An axis |
-| H / Sequential shifter (2-axis analog) | Two analog pins (Hall `SS49E` or pots), plus optional push-down and mode sensors | 4 to 12+ H-pattern gear buttons, double push-down layer (G29 reverse or ETS2 16-gear latch), and separate sequential up/down buttons |
-| H / Sequential shifter (switches / Hall per gear) | 2 to 10 switch, `A3144` Hall or shift-register inputs, plus optional push-down and mode sensors | Same customizable H-pattern, push-down double layer and sequential modes |
+| **Load-cell Pedal (`HX711`)** | 2 digital pins (`DT`, `SCK`) | 24-bit brake/throttle/clutch axis with glitch-spike rejection, adaptive steady-hold/fast-stab filtering, auto-zero drift trim, 6 curves (Linear, Soft, Hydraulic, Trail-brake, Quick bite, S-curve), live **Set rest (0%)** (`tare`) & **Set max (100%)** |
+| **Hall / Pot Pedal & Handbrake** | 1 analog pin | High-resolution axis with the same 6 curves, adaptive smoothing, dead zone, and Role (`Throttle`, `Brake`, `Clutch`, `Handbrake`) |
+| **Active Force-Feedback Shifter** *(ESP32-S3)* | Dual BTS7960 43A + Dual AS5600 I²C + Push-down switch | 1 kHz Core-0 dual-775 FFB engine (4 car feels: City Daily, Sports, Racecar Dogbox *Thonk*, ETS2 Truck), Clutch Lockout + 40 Hz gear grind + missed-shift kickout, WOT exit lock, PLA-safe thermal stall taper, H-Pattern 7+R ↔ Active Sequential, and hands-free Layer 2 push-down latch |
+| **Passive H / Sequential Shifter (2-axis Hall/pot)** | 2 analog pins (`SS49E` or pots) + optional push-down & mode sensors | 4 to 12+ H-pattern gates, G29 Reverse or ETS2 double-gears with hands-free latch, and separate Sequential Up/Down outputs |
+| **Passive H / Sequential Shifter (switches / `A3144`)** | 2 to 10 switch, Hall, or `74HC165` inputs + optional modifiers | Customizable H-pattern, misshift settle filter, push-down double layer, and hardware/software Sequential mode |
+| **Button / Toggle / D-Pad (5-way)** | `74HC165` inputs or GPIO pins | Direct buttons, single/dual-tap toggles, or 8-way POV hat |
+| **Rotary Encoder** | 2 inputs (`74HC165` or GPIO) | Quarter-step bounce-immune taps (1, 2, or 4 counts/click) |
+| **Rotary Switch / Resistor Ladder** | 1 pin per position, or 1 analog pin | Hold per position, tap per position, or Up/Down taps (up to 12 positions) |
+| **Joystick / Pot / Analog Paddle** | 1 or 2 analog pins | Self-centering joystick or unipolar/bipolar axis |
 
-In total: **60 buttons, a D-pad and 8 axes**, from up to 8 shift registers (64 inputs) and 24 controls (10 on a Pro Micro).
+In total per board: **60 buttons, an 8-way D-pad, and 8 axes**, from up to 8 `74HC165` shift registers (64 inputs) and 24 custom controls (10 on ATmega32U4).
 
-To add one, press **Add a control** on the setup page, choose what it is and **move it**. FlatShift finds its wires, its range and its order. Shift register inputs you do not assign stay ordinary buttons.
+---
 
-## Why it feels quick
+## Multi-Device Rigs & Hardware Rig Link (Zero PC Software!)
 
-- **Hold as many buttons as you like.** All inputs are captured at the same instant and sent together in one report. No ghosting, no missed combinations.
-- **A press is sent on first contact.** The board scans 2,000 times a second. Contact bounce is ignored *after* the press, so it never adds delay, and one button never holds up another.
-- **Quick taps are not lost.** Presses wait in order if the radio is busy.
-- **Moving a pot never holds up a button.** Buttons always go first.
-- **Bluetooth at full speed.** It asks the PC for a 7.5 ms interval, the fastest Bluetooth LE normally allows, and asks again if the PC picks something slower.
+Run multiple FlatShift controllers side by side cleanly: give each board a persistent **Board name** (`Wheel`, `Pedals`, `Shifter`) in Settings. When multiple FlatShift boards are plugged in, the configurator lets you pick which one to connect to rather than grabbing the wrong port.
 
-## Why it stays connected
+```mermaid
+flowchart LR
+    P["FlatShift Pedals\n(Pro Micro · HX711 + Hall)"] -- "USB HID Axes" --> PC["PC / OpenFFBridge"]
+    P -. "Hardware Rig Link (TX → RX)\n50 Hz Clutch% & Throttle%" .-> S["FlatShift Active FFB Shifter\n(ESP32-S3 · Dual 775 + AS5600)"]
+    W["FlatShift Wheel\n(ESP32-C3/S3 · 74HC165)"] -- "BLE / USB HID" --> PC
+    PC -. "Game Telemetry (AC / BeamNG / PCARS / ETS2)\nvia OpenFFBridge or USB" .-> S
+    S -- "USB HID Gears" --> PC
+```
 
-- Rides out up to 3 seconds of interference before the connection drops.
-- If it does drop, it is discoverable again at once and reconnects by itself.
-- A half-finished pairing is cleared after 30 seconds instead of blocking the wheel.
-- A loose data wire releases every button instead of pressing random ones.
-- A watchdog restarts the board if the firmware ever hangs.
-- The setup page shows how often it dropped, why, and whether the power dipped.
+- **Same-board pedals + shifter** share clutch/throttle internally automatically.
+- **Separate Pedals + Shifter boards (Hardware Rig Link):** Enable **Hardware Rig Link (TX)** on your Pedals board and run one signal wire (`Pro Micro TX D1` through a simple `1 kΩ / 2 kΩ` 5V→3.3V divider) + `GND` into the Shifter ESP32-S3 (`GPIO 17 RX` + `GND`). Your active shifter gets real **Clutch Lockout, 40 Hz Gear Grind, and WOT Exit Lock** even with zero PC telemetry software running.
+- **Full game telemetry (RPM, speed, redline, gear):** Pair with [OpenFFBridge](https://github.com/GameRiot6408/OpenFFBridge)'s built-in **Shifter Telemetry Bridge** (AC, ACC, AC Evo, BeamNG, Project CARS 1–3, AMS2, ETS2/ATS) — no SimHub needed.
 
-## Boards
+---
 
-| Board | Connects by | Analog pins | Default pins: MISO, SCK, CS |
+## Why it feels fast and stays rock-solid
+
+- **2,000 Hz zero-latency scanning.** All inputs are latched simultaneously (zero ghosting); presses are sent on first contact, with debounce applied *after* the edge so debounce never adds input lag.
+- **Dormant-until-enabled architecture.** Features you haven't assigned consume 0 CPU and lock 0 GPIO pins.
+- **Priority button outbox.** Moving an analog pedal or pot never holds up a paddle or button press.
+- **7.5 ms Bluetooth LE with auto-recovery.** Requests the fastest BLE HID interval, rides out 3 seconds of interference, clears stalled pairings automatically, releases all buttons on a loose data wire, and runs a hardware watchdog.
+
+---
+
+## Supported Boards (1 Unified Binary Each)
+
+| Board | Connects by | Key Capabilities | Default `74HC165` Pins (MISO, SCK, CS) |
 |---|---|---|---|
-| ESP32-C3 (such as the Super Mini) | Bluetooth | 0 to 4 | 5, 4, 7 |
-| ESP32-C6 | Bluetooth | 0 to 6 | 20, 21, 18 |
-| ESP32 | Bluetooth | 32 to 36, 39 | 19, 18, 5 |
-| ESP32-S3 | USB when plugged into a PC, otherwise Bluetooth | 1, 2, 4 to 10 | 13, 12, 10 |
-| ESP32-S2 | USB | 1 to 10 | 13, 12, 10 |
-| Raspberry Pi Pico, Pico 2 | USB | GP26 to 28 | GP16, GP18, GP17 |
-| Pro Micro, Leonardo (ATmega32U4) | USB | A0 to A3 (18 to 21), 4, 6, 8, 9, 10 | 14, 15, 10 |
+| **ESP32-S3** | USB-OTG + BLE fallback | Wheels, Pedals (`HX711`/Hall), Shifters, **Dormant Dual-775 Active FFB** | `13, 12, 10` *(all 25 GPIOs free until FFB is enabled)* |
+| **ESP32-C3** (Super Mini) | Bluetooth LE | Wireless steering wheels, button boxes, pedals, passive shifters | `5, 4, 7` |
+| **ESP32-C6** | Bluetooth LE | Wireless wheels, button boxes, pedals, passive shifters | `20, 21, 18` |
+| **ESP32** | Bluetooth LE | Wireless wheels, button boxes, pedals, passive shifters | `19, 18, 5` |
+| **ESP32-S2** | USB-OTG | Wired wheels, pedals, passive shifters | `13, 12, 10` |
+| **Raspberry Pi Pico / Pico 2** | USB | Wired wheels, pedals (`HX711`/Hall), passive shifters | `GP16, GP18, GP17` |
+| **Pro Micro / Leonardo (`ATmega32U4`)** | USB | Wired wheels, **HX711 Load-Cell + Hall Pedals**, passive shifters, Rig Link TX | `14, 15, 10` |
 
-The USB port on the C3 and C6 can only be a serial port. That is fixed in the chip, so no firmware can make them wired controllers. For a wired wheel, the ESP32-S3 is the closest replacement.
+> Except on the Pro Micro, you never need to configure shift-register pins manually — hold any button for one second and FlatShift finds them. If a board has no shift registers (standalone pedals or shifter), set **74HC165 chips → None**.
 
-Except on the Pro Micro, you never need to know the pins. After installing, hold any button for a second and FlatShift finds them.
+---
 
 ## Install
 
-**ESP32 boards:** open the [setup page](https://gameriot6408.github.io/FlatShift/), press **Install firmware** and pick the port. It detects the exact chip.
+- **ESP32 boards (recommended):** Open the **[setup page](https://gameriot6408.github.io/FlatShift/)** (or install it offline inside **OpenFFBridge › Addons**), choose **Stable** or **Beta**, and press **Install firmware**. It detects the exact chip automatically and preserves your saved config across updates.
+- **Raspberry Pi Pico / Pico 2:** Hold `BOOTSEL` while plugging in, then drag `flatshift-rp2040.uf2` or `flatshift-rp2350.uf2` from the setup page or [Releases](https://github.com/GameRiot6408/FlatShift/releases) onto the drive.
+- **Pro Micro / Leonardo (`ATmega32U4`):** Flash `flatshift-atmega32u4-16mhz.hex` (5 V) or `flatshift-atmega32u4-8mhz.hex` (3.3 V) via `avrdude`, or open `firmware/FlatShift/FlatShift.ino` in Arduino IDE.
 
-**Pico:** hold BOOTSEL while plugging in, then drag the `.uf2` from the setup page or [Releases](https://github.com/GameRiot6408/FlatShift/releases) onto the drive.
+<details>
+<summary><b>Arduino IDE build settings & Active FFB ESP32-S3 wiring pinout</b></summary>
 
-**Arduino IDE, any board:** open `firmware/FlatShift/FlatShift.ino`. Bluetooth boards need the **NimBLE-Arduino** library, version 2.6 or newer.
+### Arduino IDE Settings
+Bluetooth boards require **NimBLE-Arduino** `2.6+`.
 
-| Board | Settings under Tools |
+| Board | Tools Settings |
 |---|---|
-| ESP32-C3, C6 | USB CDC On Boot: Enabled |
-| ESP32-S3 | USB Mode: USB-OTG (TinyUSB), USB CDC On Boot: Enabled |
-| ESP32-S2 | USB CDC On Boot: Enabled |
-| Pico | [Earle Philhower's core](https://github.com/earlephilhower/arduino-pico), USB Stack: Adafruit TinyUSB |
-| Pro Micro | Arduino Leonardo, or SparkFun Pro Micro with the right voltage |
+| ESP32-C3, C6, S2 | USB CDC On Boot: **Enabled** |
+| ESP32-S3 | USB Mode: **USB-OTG (TinyUSB)**, USB CDC On Boot: **Enabled** |
+| Pico / Pico 2 | [Earle Philhower's core](https://github.com/earlephilhower/arduino-pico), USB Stack: **Adafruit TinyUSB** |
+| Pro Micro | Arduino Leonardo / SparkFun Pro Micro (match 16 MHz 5V or 8 MHz 3.3V) |
 
-## Pair over Bluetooth
+### ESP32-S3 Active FFB Shifter Pinout *(only claimed when `Active FFB Shifter` is enabled)*
+| Function | ESP32-S3 GPIO | Connects To |
+|---|---|---|
+| Motor Y (Front/Back) | `GPIO 4` (`RPWM`), `GPIO 5` (`LPWM`), `GPIO 6` (`EN`) | BTS7960 #1 (20 kHz PWM) |
+| Motor X (Left/Right) | `GPIO 7` (`RPWM`), `GPIO 15` (`LPWM`), `GPIO 16` (`EN`) | BTS7960 #2 (20 kHz PWM) |
+| AS5600 #1 (Y I²C0) | `GPIO 8` (`SDA`), `GPIO 9` (`SCL`) | Y-Motor rear shaft magnet |
+| AS5600 #2 (X I²C1) | `GPIO 10` (`SDA`), `GPIO 11` (`SCL`) | X-Motor rear shaft magnet |
+| Layer 2 Push-Down | `GPIO 12` (pull-up to GND) | Gimbal push-down switch |
+| Rig Link / Telemetry UART | `GPIO 17` (`RX`), `GPIO 18` (`TX`) | Pro Micro Pedals `TX` (via 5V→3.3V divider) or USB-UART |
 
-1. If the wheel was paired before with other firmware, **or with FlatShift 0.9**, **remove it from your PC first**. Windows remembers the old layout and will not connect properly otherwise.
-2. On Windows: Settings, Bluetooth & devices, Add device, Bluetooth, **FlatShift**.
-3. Bind the buttons in your game.
+</details>
 
-## Wire it
+<details>
+<summary><b>Wiring shift registers, pedals, encoders & troubleshooting</b></summary>
 
-| 74HC165 board | Microcontroller |
-|---|---|
-| VCC | **3V3**, not 5V (except on a 5 V Pro Micro: VCC) |
-| GND | GND |
-| MISO (first chip's QH) | any usable pin |
-| SCK (CLK) | any usable pin |
-| CS (SH/LD) | any usable pin |
-
-- Every input needs a resistor to VCC or GND. Either works, and it is detected at power-on.
-- Fit a 100 nF capacitor across VCC and GND of every 74HC165. Missing ones are a common cause of random presses.
-- With VCC at 5 V, the chips send 5 V into pins that only tolerate 3.3 V, and may not register the 3.3 V clock reliably.
+### 74HC165 Shift Registers
+- Power `74HC165` chips from **3V3** on 3.3 V boards (ESP32 / Pico) and **VCC** on 5 V Pro Micros.
+- Fit a `100 nF` decoupling capacitor across VCC/GND on every chip.
 
 ### Controls
+- **HX711 Load Cell:** Connect `DT` and `SCK` to any two free digital pins (`VCC` to 3.3 V on ESP32/Pico or 5 V on Pro Micro), choose **Load-cell Pedal (HX711)** in the configurator, then click **Set rest (0%)** and **Set max (100%)**.
+- **Buttons, toggles, encoders, switches on pins:** Wire between the pin and `GND` (internal pull-up enabled automatically).
+- **Pots & Hall sensors (`SS49E`):** Power from `3V3` (or `VCC` on 5 V Pro Micro) and `GND`; signal to any analog pin.
 
-| Control | How |
-|---|---|
-| Button, toggle, encoder, rotary switch, D-pad on **pins** | Between the pin and GND. The board supplies the pull-up. An encoder's or switch's common wire goes to GND. |
-| The same on **shift register inputs** | Like the buttons already there: if your buttons connect the input to GND, so does the common wire. |
-| Pot or joystick | Outer wires to **3V3** and GND, middle wire to an analog pin. On a Pro Micro use VCC. 10 kΩ is a good size. |
-| Rotary switch with resistors | Equal resistors in a row from 3V3 to GND, one position on each joint, the common wire to an analog pin. 1 kΩ each works well. |
+### Common Fixes
+- **Windows calls a BLE wheel "8 axis 60 button device":** Run [flatshift-name.reg](https://gameriot6408.github.io/FlatShift/flatshift-name.reg) once and restart your game.
+- **BLE dropouts or brownout restarts:** Add a `100 µF` capacitor across `5V` and `GND` and keep metal away from the ESP32 antenna.
+- **Pairing stuck after a firmware upgrade:** Remove FlatShift in Windows Bluetooth settings, click **Forget paired PCs**, and pair again.
 
-- **ESP32-C3 and other ESP32 boards cannot measure all the way to 3.3 V.** The top of a pot's travel can read flat. If yours does, put a resistor between 3V3 and the pot: about 3.3 kΩ for a 10 kΩ pot.
-- **On the ESP32-C3, leave GPIO 2, 8 and 9 for last.** They choose how the chip starts, so a switch that holds one of them to GND at power-on can stop it from booting.
-- Encoders work on shift registers too. Every input is read 2,000 times a second.
+</details>
 
-## Trouble?
+---
 
-| What happens | Try |
-|---|---|
-| It drops out now and then | Connect USB and look at **Dropouts** on the setup page. "Signal lost" points to antenna, distance or power. Keep metal and wires away from the board's antenna end, and use a short extension cable to bring the PC's Bluetooth dongle closer. |
-| "Power dipped too low" | A stronger supply or battery, and a 100 µF capacitor across the board's 5V and GND. |
-| "Pairing keys no longer match" | Remove FlatShift from the PC, press **Forget paired PCs**, pair again. |
-| The page finds no shift registers | Power, ground, and the MISO wire. |
-| Windows or a game calls it "8 axis 60 button device" | Windows cannot read the name of a Bluetooth LE controller. Open [flatshift-name.reg](https://gameriot6408.github.io/FlatShift/flatshift-name.reg) once to name it. Over USB the name shows by itself. |
-| One press counts twice | Raise the contact bounce time. |
-| An encoder needs two clicks, or counts two per click | Change **One click is** on the setup page. |
-| The game misses fast encoder clicks | Raise how long taps last. |
-| Buttons do odd things after updating | Remove FlatShift from the PC and pair again. The controller layout changed in 0.10. |
-
-## Develop
+## Develop & Test
 
 ```sh
-sh tests/run.sh   # firmware against simulated wiring (g++)
-node --test tests/*.test.mjs   # recognising controls by moving them
-sh tests/e2e.sh   # the setup page driving the firmware (needs Playwright)
+sh tests/run.sh                # C++ firmware unit tests under ASAN + UBSAN (g++)
+node --test tests/*.test.mjs   # Control auto-learning, schema & manifest unit tests
+sh tests/e2e.sh                # Real web configurator driving compiled firmware (Playwright)
 ```
 
-The serial protocol is in [docs/protocol.md](docs/protocol.md). Related: [HeelToe](https://github.com/GameRiot6408/HeelToe), the same idea for load cell pedals.
+- Serial & self-describing UI protocol: [docs/protocol.md](docs/protocol.md)
+- Companion PC bridge & offline addon host: **[OpenFFBridge](https://github.com/GameRiot6408/OpenFFBridge)**
 
 ## License
 
