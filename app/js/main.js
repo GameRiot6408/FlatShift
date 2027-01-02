@@ -24,7 +24,7 @@ let lampKey = '';
 let seen = 0n;
 function drawLamps() {
   const chips = board.cfg?.chips ?? 3;
-  const numbers = [...usedButtons(chips, board.controls)].sort((a, b) => a - b);
+  const numbers = [...usedButtons(chips, board.controls, board.schema)].sort((a, b) => a - b);
   const key = numbers.join();
   if (key === lampKey) return;
   lampKey = key;
@@ -70,7 +70,7 @@ function describe() {
     return say('Every button, the moment you press it', 'Plug the wheel in with a USB data cable. New board: press Install firmware. Already installed: press Connect.');
   }
   const { live, hello } = board;
-  if (!supportedProtocol(hello.proto)) return say('This wheel has different firmware', 'Press Install firmware to bring it up to date. Then remove FlatShift from your PC’s Bluetooth list and pair it again.');
+  if (!supportedProtocol(hello)) return say('This wheel has different firmware', 'Press Install firmware to bring it up to date. Then remove FlatShift from your PC’s Bluetooth list and pair it again.');
   if (!live) return;
   if (live.status & STATUS.FINDING) {
     if (!live.dataPins) return say('No shift registers found yet', 'Check that the button board has power and that MISO is connected. This keeps looking by itself. If you have none, set 74HC165 chips to None below.');
@@ -126,10 +126,36 @@ function select(label, options, value, change) {
   return h('label', {}, label, node);
 }
 
+function settingWidget(sdef, cfg) {
+  const cur = cfg[sdef.k] ?? 0;
+  if (Array.isArray(sdef.v)) {
+    const vals = [...new Set([...sdef.v, cur])].sort((a, b) => a - b);
+    const labelFor = (n) => {
+      if (sdef.m && sdef.m[String(n)] !== undefined) return sdef.m[String(n)];
+      if (sdef.u === 'inputs') return `${n} (${n * 8} inputs)`;
+      return `${n}${sdef.u || ''}`;
+    };
+    return select(sdef.l || sdef.k, vals.map((n) => [n, labelFor(n)]), cur, (v) => send(`set ${sdef.k} ${v}`));
+  }
+  if (sdef.b) {
+    return select(sdef.l || sdef.k, [[0, 'Off'], [1, 'On']], cur ? 1 : 0, (v) => send(`set ${sdef.k} ${v}`));
+  }
+  if (Array.isArray(sdef.r) && sdef.r.length >= 2) {
+    const [min, max, step = 1] = sdef.r;
+    const u = sdef.u || '';
+    const readout = h('span', { class: 'range-val', text: `${cur}${u}` });
+    const inp = h('input', { type: 'range', min, max, step, value: cur });
+    inp.addEventListener('input', () => setText(readout, `${inp.value}${u}`));
+    inp.addEventListener('change', () => send(`set ${sdef.k} ${inp.value}`));
+    return h('label', { class: 'range-label' }, h('span', {}, sdef.l || sdef.k, ' ', readout), inp);
+  }
+  return null;
+}
+
 function settings() {
   $('settings').hidden = !usable();
   if ($('settings').hidden) return;
-  const { cfg, hello } = board;
+  const { cfg, hello, schema } = board;
   const pins = { ...cfg };
   const choices = hello.pins.map((p) => [p, pin(p)]);
   const apply = h('button', { class: 'btn', text: 'Use these pins', disabled: true });
@@ -149,17 +175,20 @@ function settings() {
     });
     return b;
   };
+  // Firmware-driven settings when `schema` is reported; seamless built-in fallback for older v0.10 firmware.
+  const defs = schema.settings.length ? schema.settings : [
+    { k: 'chips', l: '74HC165 chips', v: [0, 1, 2, 3, 4, 5, 6, 7, 8], m: { 0: 'None' }, u: 'inputs' },
+    { k: 'debounce', l: 'Ignore contact bounce for', u: ' ms', v: [2, 3, 5, 8, 12, 20, 30] },
+    { k: 'tap', l: 'Encoder and switch taps last', u: ' ms', v: [10, 15, 20, 30, 50, 80] },
+    ...(hello.ble ? [{ k: 'power', l: 'Bluetooth strength', u: ' dBm', v: [-6, 0, 3, 6, 9] }] : []),
+  ];
   $('settings').replaceChildren(...[
     h('h2', { text: 'Settings' }),
     h('p', { text: 'Changes are saved on the board straight away.' }),
     cfg.chips > 0 && h('div', { class: 'group row' },
       pinSelect('MISO', 'data'), pinSelect('SCK', 'clk'), pinSelect('CS', 'load'), apply,
       !!hello.canfind && h('button', { class: 'btn', text: 'Find them for me', onclick: () => send('find') })),
-    h('div', { class: 'group row' },
-      select('74HC165 chips', [0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, n ? `${n} (${n * 8} inputs)` : 'None']), cfg.chips, (v) => send(`set chips ${v}`)),
-      select('Ignore contact bounce for', [...new Set([2, 3, 5, 8, 12, 20, 30, cfg.debounce])].sort((a, b) => a - b).map((n) => [n, `${n} ms`]), cfg.debounce, (v) => send(`set debounce ${v}`)),
-      select('Encoder and switch taps last', [...new Set([10, 15, 20, 30, 50, 80, cfg.tap])].sort((a, b) => a - b).map((n) => [n, `${n} ms`]), cfg.tap, (v) => send(`set tap ${v}`)),
-      !!hello.ble && select('Bluetooth strength', [...new Set([-6, 0, 3, 6, 9, cfg.power])].sort((a, b) => a - b).map((n) => [n, `${n} dBm`]), cfg.power, (v) => send(`set power ${v}`))),
+    h('div', { class: 'group row' }, ...defs.map((d) => settingWidget(d, cfg)).filter(Boolean)),
     h('p', { class: 'note', text: 'Raise the bounce time only if one press sometimes counts twice. It never delays a press. Raise the tap time if a game misses fast clicks.' }),
     h('div', { class: 'group row' },
       !!hello.ble && twice('Forget paired PCs', 'Press again to forget them', () => send('forget')),
@@ -172,7 +201,7 @@ function settings() {
 const send = (line) => link?.write(line);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const usable = () => mode === 'on' && board.ready && supportedProtocol(board.hello.proto);
+const usable = () => mode === 'on' && board.ready && supportedProtocol(board.hello);
 const controls = createControls($('controls'), board, (line) => send(line));
 
 function activeChannelInfo() {
@@ -267,6 +296,10 @@ function receive(line) {
     settings();
     facts();
     controls.refresh(usable());
+  } else if (what === 'schema' && mode === 'on' && board.schema.done) {
+    drawLamps();
+    settings();
+    controls.refresh(usable());
   } else if (what === 'err') toast(`The board said: ${board.message}`, 'bad');
   else if (what === 'ok' && !['learn', 'control'].includes(board.message)) toast({ set: 'Saved.', find: 'Looking for the pins.', forget: 'Paired PCs forgotten. Remove FlatShift from your PC too, then pair again.', defaults: 'Back to factory settings.' }[board.message] ?? 'Done.', 'good');
 }
@@ -292,6 +325,10 @@ async function open(port, quiet = false) {
       await sleep(400);
     }
     if (!board.ready) throw new Error();
+    if (board.hello.schema >= 1) {
+      send('schema');
+      for (let n = 0; n < 8 && !board.schema.done && !mine.closed; n++) await sleep(50);
+    }
     send('stream 50');
     mode = 'on';
   } catch {

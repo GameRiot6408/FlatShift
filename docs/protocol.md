@@ -5,6 +5,7 @@ One command per line at any baud rate over USB (115200 on a UART). Settings are 
 | Command | Effect |
 |---|---|
 | `?` | Describe the board and its settings |
+| `schema` | Stream compact PROGMEM UI schema (`sdef`, `cdefs`, `cdef`, `schema_end`) so the setup page renders firmware-defined settings and controls automatically |
 | `stream <0..100>` | Status lines per second. Stops after 5 s without input |
 | `ping` | Keeps the stream alive |
 | `set pins <data> <clk> <load>` | MISO, SCK and CS |
@@ -19,7 +20,7 @@ One command per line at any baud rate over USB (115200 on a UART). Settings are 
 | `forget` | Delete all Bluetooth pairings |
 | `defaults` | Factory settings |
 
-Replies are JSON lines with `t` set to `hello`, `cfg`, `control`, `ok` or `err`.
+Replies are JSON lines with `t` set to `hello`, `cfg`, `control`, `sdef`, `cdefs`, `cdef`, `schema_end`, `ok` or `err`.
 
 ## Controls
 

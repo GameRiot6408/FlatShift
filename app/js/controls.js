@@ -16,7 +16,7 @@ const PIN = 128;
 
 export const isPin = (src) => src >= PIN && src < UNUSED;
 export const pinOf = (src) => src - PIN;
-export const analog = (c) => c.type === TYPE.AXIS || c.type === TYPE.LADDER;
+export const analog = (c, schema) => c.type === TYPE.AXIS || c.type === TYPE.LADDER || schema?.controls?.get(c.type)?.out === 'axis';
 export const isShifter = (c) => c.type === TYPE.SHIFTER_XY || c.type === TYPE.SHIFTER_BTN;
 
 export const shifterCols = (c) => c.option & 7;
@@ -34,15 +34,18 @@ export const shifterHButtons = (c) => {
   return pm === SHIFT_PUSH.OFF ? g : pm === SHIFT_PUSH.REV ? g + 1 : g * 2;
 };
 
-export const wires = (c) => {
-  if (analog(c)) return c.src.slice(0, 1);
+export const wires = (c, schema) => {
+  if (c.type === TYPE.AXIS || c.type === TYPE.LADDER) return c.src.slice(0, 1);
   if (c.type === TYPE.SHIFTER_XY) return c.src.slice(0, 4).filter((s) => s !== UNUSED);
   if (c.type === TYPE.SHIFTER_BTN) return c.src.filter((s) => s !== UNUSED);
-  return c.src;
+  const def = schema?.controls?.get(c.type);
+  if (typeof def?.nw === 'number') return c.src.slice(0, def.nw).filter((s) => s !== UNUSED);
+  if (def?.lr === 'ladder') return c.src.slice(0, 1);
+  return c.src.filter((s) => s !== UNUSED);
 };
 export const positions = (c) => (c.type === TYPE.LADDER ? c.src.length - 1 : c.src.length);
 
-export function outputs(c) {
+export function outputs(c, schema) {
   switch (c.type) {
     case TYPE.BUTTON: return 1;
     case TYPE.TOGGLE: return c.option ? 2 : 1;
@@ -55,7 +58,13 @@ export function outputs(c) {
       if (shifterHasSeq(c)) n += shifterPushMode(c) >= SHIFT_PUSH.DOUBLE ? 4 : 2;
       return n;
     }
-    default: return 0;
+    default: {
+      const def = schema?.controls?.get(c.type);
+      if (!def || def.out === 'axis' || def.out === 'hat') return 0;
+      if (typeof def.out === 'number') return def.out;
+      if (def.out === 'src') return wires(c, schema).length;
+      return 1;
+    }
   }
 }
 
@@ -89,22 +98,22 @@ export function shifterLabels(c) {
 }
 
 // Shift register inputs that are still plain buttons, as 0-based numbers.
-export function plainButtons(chips, controls) {
-  const used = new Set(controls.filter(Boolean).flatMap(wires));
+export function plainButtons(chips, controls, schema = null) {
+  const used = new Set(controls.filter(Boolean).flatMap((c) => wires(c, schema)));
   return Array.from({ length: Math.min(chips * 8, BUTTONS) }, (_, i) => i).filter((i) => !used.has(i));
 }
 
-export function usedButtons(chips, controls) {
-  const list = new Set(plainButtons(chips, controls));
-  for (const c of controls.filter(Boolean)) for (let k = 0; k < outputs(c); k++) list.add(c.out + k);
+export function usedButtons(chips, controls, schema = null) {
+  const list = new Set(plainButtons(chips, controls, schema));
+  for (const c of controls.filter(Boolean)) for (let k = 0; k < outputs(c, schema); k++) list.add(c.out + k);
   return list;
 }
 
 // The lowest run of free buttons, treating this control's own wires as taken by
 // it. Returns -1 when there is no room.
-export function freeButtons(count, chips, controls, control) {
+export function freeButtons(count, chips, controls, control, schema) {
   const others = controls.filter((c) => c && c.i !== control.i);
-  const taken = usedButtons(chips, [...others, { ...control, type: TYPE.HAT, src: wires(control) }]);
+  const taken = usedButtons(chips, [...others, { ...control, type: TYPE.HAT, src: wires(control, schema) }], schema);
   for (let at = 0; at + count <= BUTTONS; at++) {
     let k = 0;
     while (k < count && !taken.has(at + k)) k++;
@@ -114,8 +123,8 @@ export function freeButtons(count, chips, controls, control) {
   return -1;
 }
 
-export function freeAxis(controls) {
-  const taken = new Set(controls.filter((c) => c?.type === TYPE.AXIS).map((c) => c.out));
+export function freeAxis(controls, schema) {
+  const taken = new Set(controls.filter((c) => c && (c.type === TYPE.AXIS || schema?.controls?.get(c.type)?.out === 'axis')).map((c) => c.out));
   return AXIS_NAMES.findIndex((_, i) => !taken.has(i));
 }
 
@@ -126,8 +135,8 @@ export function command(slot, c) {
 // ---- learning --------------------------------------------------------------
 
 // One moment, from the board's 's' and 'l' lines, as sets of sources.
-export function snapshot(live, learn, hello, controls) {
-  const used = new Set(controls.filter(Boolean).flatMap(wires));
+export function snapshot(live, learn, hello, controls, schema = null) {
+  const used = new Set(controls.filter(Boolean).flatMap((c) => wires(c, schema)));
   const on = new Set();
   const touched = new Set();
   for (let i = 0; i < 64; i++) {
@@ -503,7 +512,115 @@ export const KINDS = [
   },
 ];
 
-export const kindsFor = (proto = 3) => KINDS.filter((k) => (k.minProto ?? 2) <= proto);
+const KIND_TYPE = {
+  shifter_xy: TYPE.SHIFTER_XY, shifter_btn: TYPE.SHIFTER_BTN, encoder: TYPE.ENCODER,
+  switch: TYPE.SWITCH, ladder: TYPE.LADDER, stick: TYPE.AXIS, pot: TYPE.AXIS,
+  hat: TYPE.HAT, toggle: TYPE.TOGGLE, button: TYPE.BUTTON,
+};
+
+// Generic learners used by future firmware-defined control types (`cdef`, id >= 10).
+function genericLearner(def) {
+  const lr = def.lr || 'pin_one';
+  const base = { type: def.id, option: def.dopt ?? 0, deadzone: def.ddz ?? 0 };
+  if (lr === 'pin_one') {
+    return {
+      see(now) {
+        const src = [...now.touched][0];
+        if (src === undefined) return;
+        this.result = [{ ...base, src: [src] }];
+        this.done = true;
+      },
+    };
+  }
+  if (lr === 'pin_order') {
+    const order = new Order();
+    return {
+      see(now) {
+        order.see(now, def.max ?? 12);
+        this.found = order.list.length ? `${count(order.list.length, 'input')} so far` : '';
+        this.enough = order.list.length >= (def.min ?? 2);
+        this.result = [{ ...base, src: order.list.slice() }];
+      },
+    };
+  }
+  if (lr === 'analog_one') {
+    const pins = new Analog();
+    return {
+      see(now) {
+        pins.see(now.levels);
+        const p = pins.moving(450);
+        if (!p) return;
+        this.found = `Moved through ${Math.round((p.max - p.min) / 40.95)} % of its range`;
+        this.enough = true;
+        const high = p.now - p.min > p.max - p.now;
+        this.result = [{ ...base, src: [p.src], mid: Math.round((p.min + p.max) / 2), lo: high ? p.max : p.min, hi: high ? p.min : p.max }];
+      },
+    };
+  }
+  if (lr === 'analog_two') {
+    const pins = new Analog();
+    const got = [];
+    return {
+      see(now) {
+        pins.see(now.levels);
+        const p = pins.moving(450, got.map((g) => g.src));
+        if (!p || !Analog.still(p)) return;
+        got.push({ src: p.src, min: p.min, max: p.max });
+        for (const q of pins.pins.values()) Object.assign(q, { min: q.now, max: q.now, first: q.now, between: 0, recent: [] });
+        this.found = got.length === 1 ? 'First analog input found. Move the second one.' : 'Both analog inputs found.';
+        if (got.length >= 2) {
+          this.result = [{ ...base, src: [got[0].src, got[1].src], lo: got[0].min, mid: Math.round((got[0].min + got[0].max) / 2), hi: got[0].max }];
+          this.done = true;
+        }
+      },
+    };
+  }
+  const built = KINDS.find((k) => k.id === lr);
+  if (built) {
+    const inner = built.learner();
+    return {
+      see(now) {
+        inner.see.call(this, now);
+        if (this.result) this.result = this.result.map((r) => ({ ...r, type: def.id }));
+      },
+    };
+  }
+  return single(def.id, () => true);
+}
+
+const GENERIC_ASK = {
+  pin_one: 'Press or activate it once.',
+  pin_order: 'Activate each input in order, then press Done.',
+  analog_one: 'Move it all the way through its range, leave it at rest, and press Done.',
+  analog_two: 'Move the first analog input through its range and pause, then move the second.',
+};
+
+// Returns control kinds available for the connected firmware (firmware schema first, protocol fallback for older boards).
+export function kindsFor(helloOrProto = 3, schema = null) {
+  const proto = typeof helloOrProto === 'number' ? helloOrProto : (helloOrProto?.proto ?? 2);
+  let base;
+  if (Array.isArray(schema?.types)) {
+    const allowed = new Set(schema.types);
+    base = KINDS.filter((k) => allowed.has(KIND_TYPE[k.id]));
+  } else {
+    base = KINDS.filter((k) => (k.minProto ?? 2) <= proto);
+  }
+  const custom = [];
+  if (schema?.controls) {
+    for (const def of schema.controls.values()) {
+      if (def.id < 10) continue;
+      custom.push({
+        id: `cdef_${def.id}`,
+        cdef: def,
+        name: def.n || `Control #${def.id}`,
+        about: def.a || 'Firmware-defined control',
+        ask: def.ask || GENERIC_ASK[def.lr] || GENERIC_ASK.pin_one,
+        learner: () => genericLearner(def),
+      });
+    }
+  }
+  return [...base, ...custom];
+}
 
 function single(type, allowed) {
   return {
@@ -517,19 +634,25 @@ function single(type, allowed) {
 }
 
 // Gives new controls their slots, buttons and axes. Throws when full.
-export function place(found, hello, chips, controls) {
+export function place(found, hello, chips, controls, schema = null) {
   const all = controls.slice();
   return found.map((c) => {
     let i = 0;
     while (all[i]) i++;
     if (i >= hello.controls) throw new Error(`This board holds ${hello.controls} controls, and all are used.`);
     const control = { deadzone: 0, lo: 0, mid: 0, hi: 0, option: 0, out: 0, ...c, i };
-    if (c.type === TYPE.AXIS) {
-      control.out = freeAxis(all);
+    const def = schema?.controls?.get(c.type);
+    const isAxisOut = c.type === TYPE.AXIS || def?.out === 'axis';
+    const isHatOut = c.type === TYPE.HAT || def?.out === 'hat';
+    if (isAxisOut) {
+      control.out = freeAxis(all, schema);
       if (control.out < 0) throw new Error('All 8 axes are in use.');
-    } else if (c.type !== TYPE.HAT) {
-      control.out = freeButtons(outputs(control), chips, all, control);
-      if (control.out < 0) throw new Error('There are not enough free button numbers left.');
+    } else if (!isHatOut) {
+      const need = outputs(control, schema);
+      if (need > 0) {
+        control.out = freeButtons(need, chips, all, control, schema);
+        if (control.out < 0) throw new Error('There are not enough free button numbers left.');
+      }
     }
     all[i] = control;
     return control;

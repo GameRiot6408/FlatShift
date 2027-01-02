@@ -64,6 +64,9 @@ section { margin-bottom: 40px; }
 .group { margin: 18px 0 26px; }
 label { display: grid; gap: 4px; font-weight: 600; font-size: 15px; }
 select { font: inherit; font-weight: 400; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 9px 10px; min-width: 112px; }
+.range-label { min-width: 160px; }
+.range-val { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+input[type="range"] { accent-color: var(--ink); cursor: pointer; margin: 6px 0; }
 .note { font-size: 14px; margin: 6px 0 0; }
 
 .control-list { list-style: none; margin: 0 0 18px; padding: 0; border-top: 1px solid var(--line); }

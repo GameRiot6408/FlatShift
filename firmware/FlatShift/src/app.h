@@ -9,6 +9,7 @@
 #include "finder.h"
 #include "link_ble.h"
 #include "link_usb.h"
+#include "schema.h"
 #include "txbuffer.h"
 
 #if defined(FS_PLATFORM_ESP32)
@@ -417,6 +418,9 @@ class App {
       tx_.clear();
       tx_.print('\n');
       pending_ = SHOW_ALL;
+      schemaIdx_ = 0;
+    } else if (!strcmp_P(cmd, PSTR("schema"))) {
+      schemaIdx_ = 1;
     } else if (!strcmp_P(cmd, PSTR("stream"))) {
       if (!number(p, v) || v < 0 || v > 100) return error(F("stream 0..100"));
       streamHz_ = (uint8_t)v;
@@ -451,7 +455,7 @@ class App {
 #endif
       done(F("forget"));
     } else {
-      error(F("try: ? stream set control learn find defaults forget"));
+      error(F("try: ? schema stream set control learn find defaults forget"));
     }
   }
 
@@ -557,7 +561,11 @@ class App {
   }
 
   void dump() {
-    if (!pending_ || tx_.space() < 320) return;
+    if ((!pending_ && !schemaIdx_) || tx_.space() < 320) return;
+    if (!pending_) {
+      schemaIdx_ = writeSchemaLine(tx_, schemaIdx_);
+      return;
+    }
     if (pending_ & SHOW_HELLO) {
       pending_ &= ~SHOW_HELLO;
       tx_.print(F("{\"t\":\"hello\",\"fw\":\"FlatShift\",\"ver\":\"" FLATSHIFT_VERSION "\",\"board\":\"" FS_BOARD_NAME
@@ -565,6 +573,7 @@ class App {
       tx_.print(bootReason());
       tx_.print('"');
       field(F("proto"), FLATSHIFT_PROTOCOL);
+      field(F("schema"), 1);
       field(F("ble"), FS_HAS_BLE);
       field(F("usb"), FS_HAS_USB);
       field(F("canfind"), FS_CAN_FIND);
@@ -751,6 +760,7 @@ class App {
   uint32_t loopMaxUs_ = 0;
   uint8_t misses_ = 0;
   uint32_t pending_ = 0;
+  uint8_t schemaIdx_ = 0;
   uint8_t streamHz_ = 0;
   uint8_t lineLen_ = 0;
   bool fault_ = false;

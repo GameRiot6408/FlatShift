@@ -6,7 +6,7 @@ import {
   DIGITAL_MOD, KINDS, SHIFT_FLAGS, SHIFT_PUSH, TYPE, UNUSED,
   applyShifterModifier, freeButtons, kindsFor, learnModifier, outputs, place, plainButtons, readingOffset, shifterLabels, wires,
 } from '../app/js/controls.js';
-import { isPrerelease, supportedProtocol, supportsShifter } from '../app/js/board.js';
+import { Board, isPrerelease, supportedProtocol, supportsShifter } from '../app/js/board.js';
 import { normalizeManifest } from '../app/js/installer.js';
 
 const learner = (id) => { const k = KINDS.find((x) => x.id === id); return Object.assign(k.learner(), { ask0: k.ask }); };
@@ -250,4 +250,37 @@ test('auto-detect protocol & dual-channel manifest', () => {
 
   const legacy = normalizeManifest({ files: [] });
   assert.deepEqual(legacy.channels, {});
+});
+
+test('firmware-driven schema: renders future settings & new control types without configurator edits', () => {
+  const b = new Board();
+  b.receive('{"t":"hello","fw":"FlatShift","ver":"0.15.0","proto":5,"schema":1,"controls":16,"pins":[0,1,2,3],"adc":[0,1],"prefix":"GPIO"}');
+  assert.equal(supportedProtocol(b.hello), true); // Future proto 5 accepted automatically via schema: 1!
+
+  b.receive('{"t":"sdef","k":"sleep","l":"Auto sleep","u":" min","v":[0,5,15,30]}');
+  b.receive('{"t":"cdefs","types":[8,9,6,1]}');
+  b.receive('{"t":"cdef","id":10,"n":"Dual clutch","a":"Two paddles with bite point","lr":"analog_one","v":"axis","out":"axis","o":[{"l":"Bite point","f":"deadzone","r":[0,80,5],"u":"%"}]}');
+  assert.equal(b.receive('{"t":"schema_end"}'), 'schema');
+  assert.equal(b.schema.done, true);
+  assert.equal(b.schema.settings.length, 1);
+  assert.equal(b.schema.settings[0].k, 'sleep');
+
+  // kindsFor automatically picks up future control type 10 alongside declared built-ins
+  const ks = kindsFor(b.hello, b.schema);
+  const clutchKind = ks.find((k) => k.id === 'cdef_10');
+  assert.ok(clutchKind);
+  assert.equal(clutchKind.name, 'Dual clutch');
+
+  // Generic analog_one learner works out of the box for brand-new control type 10!
+  const l = clutchKind.learner();
+  for (const v of [100, 1200, 2500, 3900, 2000, 100, 100]) l.see(frame([], [], { 128: v }));
+  assert.ok(l.enough);
+  assert.equal(l.result[0].type, 10);
+  const placed = place(l.result, b.hello, 0, [], b.schema);
+  assert.equal(placed[0].out, 0); // Allocated Axis X cleanly
+  assert.equal(outputs(placed[0], b.schema), 0); // Uses axis, not buttons
+
+  // Dual-analog custom control (id 11) reports both pins via wires()
+  b.receive('{"t":"cdef","id":11,"n":"Dual paddle","lr":"analog_two","v":"axis","out":"axis"}');
+  assert.deepEqual(wires({ type: 11, src: [128, 129] }, b.schema), [128, 129]);
 });

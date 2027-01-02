@@ -38,7 +38,7 @@ export function createControls(root, board, send) {
   };
   // Analog pins nothing else is using.
   const freeAnalog = () => {
-    const taken = new Set(list().flatMap(wires).filter(isPin).map(pinOf));
+    const taken = new Set(list().flatMap((c) => wires(c, board.schema)).filter(isPin).map(pinOf));
     if (board.cfg.chips) for (const p of [board.cfg.data, board.cfg.clk, board.cfg.load]) taken.add(p);
     return board.hello.adc.filter((p) => !taken.has(p)).map(pinName);
   };
@@ -46,12 +46,57 @@ export function createControls(root, board, send) {
   function change(c, patch) {
     const next = { ...c, ...patch };
     // A different option can need more buttons than there is room for here.
-    if (outputs(next) > outputs(c) || next.out + outputs(next) > BUTTONS) {
-      const at = freeButtons(outputs(next), board.cfg.chips, board.controls, next);
+    if (outputs(next, board.schema) > outputs(c, board.schema) || next.out + outputs(next, board.schema) > BUTTONS) {
+      const at = freeButtons(outputs(next, board.schema), board.cfg.chips, board.controls, next, board.schema);
       if (at < 0) return toast('There are not enough free button numbers for that.', 'bad');
       next.out = at;
     }
     send(command(c.i, next));
+  }
+
+  function schemaOptionWidgets(c, defs) {
+    if (!Array.isArray(defs) || !defs.length) return [];
+    const out = [];
+    for (const d of defs) {
+      if (d.act === 'swap_lohi') {
+        out.push(h('button', { class: 'btn', text: d.l || 'Reverse', onclick: () => change(c, { lo: c.hi, hi: c.lo }) }));
+        continue;
+      }
+      if (d.act === 'swap_src' && c.src.length >= 2) {
+        out.push(h('button', { class: 'btn', text: d.l || 'Swap', onclick: () => change(c, { src: [c.src[1], c.src[0], ...c.src.slice(2)] }) }));
+        continue;
+      }
+      if (d.act === 'rev_src') {
+        out.push(h('button', { class: 'btn', text: d.l || 'Reverse order', onclick: () => change(c, { src: c.src.slice().reverse() }) }));
+        continue;
+      }
+      const f = d.f || 'opt';
+      const shift = d.s ?? 0;
+      const mask = d.m ?? (d.c ? (1 << Math.ceil(Math.log2(Math.max(2, d.c.length)))) - 1 : 1);
+      const cur = f === 'opt' ? ((c.option >> shift) & mask) : (c[f] ?? 0);
+      const applyVal = (v) => {
+        if (f === 'opt') change(c, { option: (c.option & ~(mask << shift)) | ((v & mask) << shift) });
+        else change(c, { [f]: v });
+      };
+      if (Array.isArray(d.c)) {
+        out.push(select(d.l || 'Mode', d.c.map((t, i) => [i, t]), cur, applyVal));
+      } else if (d.b) {
+        out.push(select(d.l || 'Option', [[0, 'Off'], [1, 'On']], cur ? 1 : 0, applyVal));
+      } else if (Array.isArray(d.v)) {
+        const u = d.u || '';
+        const vals = [...new Set([...d.v, cur])].sort((a, b) => a - b);
+        out.push(select(d.l || f, vals.map((n) => [n, `${n}${u}`]), cur, applyVal));
+      } else if (Array.isArray(d.r) && d.r.length >= 2) {
+        const [min, max, step = 1] = d.r;
+        const u = d.u || '';
+        const readout = h('span', { class: 'range-val', text: `${cur}${u}` });
+        const inp = h('input', { type: 'range', min, max, step, value: cur });
+        inp.addEventListener('input', () => setText(readout, `${inp.value}${u}`));
+        inp.addEventListener('change', () => applyVal(Number(inp.value)));
+        out.push(h('label', { class: 'range-label' }, h('span', {}, d.l || f, ' ', readout), inp));
+      }
+    }
+    return out;
   }
 
   function select(label, options, value, onchange) {
@@ -170,14 +215,21 @@ export function createControls(root, board, send) {
     if (c.type === TYPE.TOGGLE) {
       parts.push(select('Flipping it taps', [[0, 'the same button both ways'], [1, 'one button for on, one for off']], c.option, (option) => change(c, { option })));
     }
+    const def = board.schema?.controls?.get(c.type);
+    if (def?.ext) parts.push(...schemaOptionWidgets(c, def.ext));
+    if (c.type >= 10 && def?.o) parts.push(...schemaOptionWidgets(c, def.o));
+    const isAxisOut = c.type === TYPE.AXIS || def?.out === 'axis';
+    const isHatOut = c.type === TYPE.HAT || def?.out === 'hat';
     if (c.type === TYPE.AXIS) {
       parts.push(
         select('Axis', AXIS_NAMES.map((n, i) => [i, n]), c.out, (out) => change(c, { out })),
         select('Dead zone', [...new Set([0, 2, 5, 8, 12, 20, c.deadzone])].sort((a, b) => a - b).map((n) => [n, `${n} %`]), c.deadzone, (deadzone) => change(c, { deadzone })),
         flip('Reverse', { lo: c.hi, hi: c.lo }));
-    } else if (c.type !== TYPE.HAT) {
-      const n = outputs(c);
-      parts.push(select(n > 1 ? 'First button' : 'Button', Array.from({ length: BUTTONS + 1 - n }, (_, i) => [i, String(i + 1)]), c.out, (out) => change(c, { out })));
+    } else if (isAxisOut) {
+      parts.push(select('Axis', AXIS_NAMES.map((n, i) => [i, n]), c.out, (out) => change(c, { out })));
+    } else if (!isHatOut) {
+      const n = outputs(c, board.schema);
+      if (n > 0) parts.push(select(n > 1 ? 'First button' : 'Button', Array.from({ length: BUTTONS + 1 - n }, (_, i) => [i, String(i + 1)]), c.out, (out) => change(c, { out })));
     }
     parts.push(h('button', { class: 'btn danger', text: 'Remove', onclick: () => send(`control ${c.i} 0`) }));
     return parts;
@@ -221,31 +273,36 @@ export function createControls(root, board, send) {
   }
 
   function row(c) {
-    const n = outputs(c);
-    const what = c.type === TYPE.AXIS ? `Axis ${AXIS_NAMES[c.out]}`
-      : c.type === TYPE.HAT ? 'D-pad'
-        : n > 1 ? `Buttons ${c.out + 1} ${n > 2 ? 'to' : 'and'} ${c.out + n}` : `Button ${c.out + 1}`;
+    const def = board.schema?.controls?.get(c.type);
+    const n = outputs(c, board.schema);
+    const isAxisOut = c.type === TYPE.AXIS || def?.out === 'axis' || def?.v === 'axis';
+    const isHatOut = c.type === TYPE.HAT || def?.out === 'hat' || def?.v === 'hat';
+    const what = isAxisOut ? `Axis ${AXIS_NAMES[c.out] ?? c.out}`
+      : isHatOut ? 'D-pad'
+        : n > 1 ? `Buttons ${c.out + 1} ${n > 2 ? 'to' : 'and'} ${c.out + n}`
+          : n === 1 ? `Button ${c.out + 1}` : 'Custom';
+    const title = c.type === TYPE.AXIS && c.option ? 'Joystick' : (def?.n || NAMES[c.type] || `Control #${c.type}`);
     const value = h('output');
     const fill = h('i');
     const gate = isShifter(c) ? buildGateViz(c) : null;
     const el = h('li', { class: 'control' },
       h('div', { class: 'control-head' },
-        h('b', { text: c.type === TYPE.AXIS && c.option ? 'Joystick' : NAMES[c.type] }),
-        h('span', { text: `${what}, on ${wireNames(wires(c))}` }),
+        h('b', { text: title }),
+        h('span', { text: `${what}, on ${wireNames(wires(c, board.schema))}` }),
         value),
-      c.type === TYPE.AXIS && h('div', { class: 'axis' }, fill),
+      isAxisOut && h('div', { class: 'axis' }, fill),
       gate && gate.box,
       h('div', { class: 'row' }, options(c)));
     return {
       el,
       update() {
-        if (c.type === TYPE.AXIS) {
+        if (isAxisOut) {
           const v = (board.axes[c.out] ?? 2048) / 4095;
           fill.style.transform = `scaleX(${v})`;
           setText(value, `${Math.round(v * 100)} %`);
           return;
         }
-        if (c.type === TYPE.HAT) return setText(value, HAT[board.live.hat] ?? '');
+        if (isHatOut) return setText(value, HAT[board.live.hat] ?? '');
         if (gate) {
           const active = [];
           for (let k = 0; k < n; k++) if (board.live.buttons >> BigInt(c.out + k) & 1n) active.push(k);
@@ -307,9 +364,10 @@ export function createControls(root, board, send) {
       return;
     }
     try {
-      const placed = place(learner.result, board.hello, board.cfg.chips, board.controls);
+      const placed = place(learner.result, board.hello, board.cfg.chips, board.controls, board.schema);
       for (const c of placed) send(command(c.i, c));
-      toast(placed.length > 1 ? 'Joystick added.' : `${NAMES[placed[0].type]} added.`, 'good');
+      const nm = board.schema?.controls?.get(placed[0].type)?.n || NAMES[placed[0].type] || 'Control';
+      toast(placed.length > 1 ? 'Joystick added.' : `${nm} added.`, 'good');
     } catch (e) {
       toast(e.message, 'bad');
     }
@@ -321,8 +379,8 @@ export function createControls(root, board, send) {
   let doneButton = null;
 
   function draw() {
-    const { live, hello } = board;
-    const hasShifter = supportsShifter(hello);
+    const { live, hello, schema } = board;
+    const hasShifter = supportsShifter(hello, schema);
     const waiting = !!(live && live.status & (STATUS.FINDING | STATUS.FAULT));
     const parts = [
       h('h2', { text: hasShifter ? 'Encoders, switches, pots, joysticks and shifters' : 'Encoders, switches, pots and joysticks' }),
@@ -330,7 +388,8 @@ export function createControls(root, board, send) {
     ];
     rows = [];
     if (learning) {
-      const analogKind = ['ladder', 'stick', 'pot', 'shifter_xy'].includes(learning.kind.id);
+      const analogKind = ['ladder', 'stick', 'pot', 'shifter_xy'].includes(learning.kind.id)
+        || ['analog_one', 'analog_two', 'ladder', 'stick', 'pot', 'shifter_xy'].includes(learning.kind.cdef?.lr);
       ask = h('p', { class: 'ask', 'aria-live': 'polite', text: learning.learner.ask || learning.kind.ask });
       found = h('p', { class: 'note' });
       doneButton = h('button', { class: 'btn primary', text: 'Done', disabled: true, onclick: finish });
@@ -339,7 +398,7 @@ export function createControls(root, board, send) {
         analogKind && h('p', { class: 'note', text: `This needs analog pin(s). Free ones: ${freeAnalog().join(', ') || 'none left'}.` }),
         h('div', { class: 'row' }, doneButton, h('button', { class: 'btn', text: 'Cancel', onclick: () => { stop(); draw(); } }))));
     } else if (choosing) {
-      const available = kindsFor(hello?.proto ?? 2);
+      const available = kindsFor(hello, schema);
       parts.push(h('div', { class: 'kinds' }, available.map((k) => h('button', { class: 'kind', onclick: () => begin(k) }, h('b', { text: k.name }), h('span', { text: k.about })))),
         !hasShifter && h('p', { class: 'note', text: 'Want H-pattern / Sequential shifter support? Switch the header toggle to Beta and install the pre-release firmware.' }),
         h('button', { class: 'btn', text: 'Cancel', onclick: () => { choosing = false; draw(); } }));
@@ -365,7 +424,7 @@ export function createControls(root, board, send) {
         key = '';
       }
       if (!visible || learning) return;
-      const next = JSON.stringify([board.controls, board.cfg, (board.live?.status ?? 0) & (STATUS.FINDING | STATUS.FAULT)]);
+      const next = JSON.stringify([board.controls, board.cfg, board.schema?.done, board.schema?.types, board.schema?.controls?.size ?? 0, (board.live?.status ?? 0) & (STATUS.FINDING | STATUS.FAULT)]);
       if (next === key) return;
       key = next;
       draw();
@@ -377,7 +436,7 @@ export function createControls(root, board, send) {
     learn() {
       if (!learning || !board.live) return;
       const { learner, kind } = learning;
-      learner.see(snapshot(board.live, board.learn, board.hello, board.controls));
+      learner.see(snapshot(board.live, board.learn, board.hello, board.controls, board.schema));
       setText(ask, learner.ask || kind.ask);
       setText(found, learner.found || '');
       doneButton.disabled = !learner.enough;

@@ -15,8 +15,15 @@ export const reasonText = (code) => REASONS[code] ?? `Bluetooth code 0x${code.to
 const BUTTON_MASK = (1n << 60n) - 1n;
 export const MIN_PROTOCOL = 2;
 export const PROTOCOL = 3;
-export const supportedProtocol = (proto) => proto >= MIN_PROTOCOL && proto <= PROTOCOL;
-export const supportsShifter = (hello) => (hello?.proto ?? 0) >= 3;
+export const supportedProtocol = (helloOrProto) => {
+  const proto = typeof helloOrProto === 'number' ? helloOrProto : helloOrProto?.proto;
+  if (proto >= MIN_PROTOCOL && proto <= PROTOCOL) return true;
+  return !!(helloOrProto && typeof helloOrProto === 'object' && helloOrProto.schema >= 1 && proto >= MIN_PROTOCOL);
+};
+export const supportsShifter = (hello, schema) => {
+  if (Array.isArray(schema?.types)) return schema.types.includes(8) || schema.types.includes(9);
+  return (hello?.proto ?? 0) >= 3;
+};
 export const isPrerelease = (ver) => typeof ver === 'string' && ver.includes('-');
 
 export class Board {
@@ -29,6 +36,7 @@ export class Board {
     this.axes = [];
     this.readings = [];
     this.learn = null;
+    this.schema = { done: false, settings: [], types: null, controls: new Map() };
     this.frames = 0;
   }
   get ready() { return !!(this.hello && this.cfg); }
@@ -67,6 +75,24 @@ export class Board {
     if (m.t === 'control' && m.i >= 0 && m.i < 32) {
       this.controls[m.i] = m.type ? m : null;
       return 'control';
+    }
+    if (m.t === 'sdef' && typeof m.k === 'string') {
+      const i = this.schema.settings.findIndex((s) => s.k === m.k);
+      if (i >= 0) this.schema.settings[i] = m;
+      else this.schema.settings.push(m);
+      return 'schema';
+    }
+    if (m.t === 'cdefs' && Array.isArray(m.types)) {
+      this.schema.types = m.types;
+      return 'schema';
+    }
+    if (m.t === 'cdef' && typeof m.id === 'number') {
+      this.schema.controls.set(m.id, m);
+      return 'schema';
+    }
+    if (m.t === 'schema_end') {
+      this.schema.done = true;
+      return 'schema';
     }
     if (m.t === 'ok') { this.message = m.c; return 'ok'; }
     if (m.t === 'err') { this.message = String(m.m); return 'err'; }

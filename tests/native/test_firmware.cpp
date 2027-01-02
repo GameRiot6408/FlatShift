@@ -806,6 +806,27 @@ static void learnSeesNewControls() {
   CHECK(r.buttons() == 1);
 }
 
+static void schemaDescribesFirmware() {
+  Rig r;
+  r.ms(20);
+  CHECK(has(r.send("?"), "\"schema\":1"));
+  std::string out = r.send("schema");
+  for (int i = 0; i < 20 && !has(out, "\"t\":\"schema_end\""); i++) {
+    Serial.tx.clear();
+    r.ms(5);
+    out += Serial.tx;
+  }
+  CHECK(has(out, "\"t\":\"sdef\",\"k\":\"chips\""));
+  CHECK(has(out, "\"t\":\"sdef\",\"k\":\"debounce\""));
+  CHECK(has(out, "\"t\":\"sdef\",\"k\":\"tap\""));
+  CHECK(has(out, "\"t\":\"cdefs\",\"types\":[8,9,"));
+  CHECK(has(out, "\"t\":\"schema_end\""));
+  // Streaming schema must never delay button reports.
+  sim::board.pressed = 1u << 3;
+  r.ms(2);
+  CHECK(r.got().back() == (1u << 3));
+}
+
 int main() {
   struct {
     const char* name;
@@ -824,6 +845,7 @@ int main() {
       {"finds pins on release", findsOnRelease},
       {"finds pins after late power", findWaitsForPower},
       {"settings", settingsPersist},
+      {"firmware UI schema", schemaDescribesFirmware},
       {"frozen web page", webPageNeverBlocksButtons},
       {"encoders", encoders},
       {"encoder spun fast", encoderSpunFast},
