@@ -370,7 +370,7 @@ class FfbEngine {
       else idx = g;
     }
     const uint8_t btn = (uint8_t)(base + idx);
-    if (btn < MAX_BUTTONS) out.set(btn);
+    out.press(btn);
   }
 
   const FfbSnapshot& snapshot() const { return snap_; }
