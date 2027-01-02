@@ -109,44 +109,52 @@ jobs:
           pattern: firmware-*
           merge-multiple: true
           path: built-firmware
-      - name: Assemble Stable and Beta firmware channels
+      - name: Pull Stable and Beta firmware from GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           CUR_VER=$(sed -n 's/^#define FLATSHIFT_VERSION "\([^"]*\)"/\1/p' firmware/FlatShift/src/platform.h)
           CUR_TAG="v${CUR_VER}"
-          STABLE_TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name' 2>/dev/null || echo "")
+          REPO_URL="https://github.com/${GITHUB_REPOSITORY}/releases"
+          STABLE_TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name // ""' 2>/dev/null || echo "")
+          PRE_TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20" --jq '[.[] | select(.prerelease and (.draft | not))][0].tag_name // ""' 2>/dev/null || echo "")
           mkdir -p app/firmware/stable app/firmware/beta
-          if [[ "$CUR_VER" == *-* ]]; then
-            cp built-firmware/* app/firmware/beta/
-            BETA_VER="$CUR_TAG"
-            if [ -n "$STABLE_TAG" ] && gh release download "$STABLE_TAG" --repo "${GITHUB_REPOSITORY}" --dir app/firmware/stable --pattern 'flatshift-*' 2>/dev/null; then
-              STABLE_VER="$STABLE_TAG"
-            else
-              cp built-firmware/* app/firmware/stable/
-              STABLE_VER="$CUR_TAG"
-            fi
+
+          # Stable channel: pull directly from the latest non-prerelease GitHub Release
+          if [ -n "$STABLE_TAG" ] && gh release download "$STABLE_TAG" --repo "${GITHUB_REPOSITORY}" --dir app/firmware/stable --pattern 'flatshift-*' 2>/dev/null; then
+            STABLE_VER="$STABLE_TAG"
+            STABLE_URL="${REPO_URL}/tag/${STABLE_TAG}"
           else
             cp built-firmware/* app/firmware/stable/
             STABLE_VER="$CUR_TAG"
-            PRE_TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=10" --jq '[.[] | select(.prerelease and (.draft | not))][0].tag_name // ""' 2>/dev/null || echo "")
-            if [ -n "$PRE_TAG" ] && gh release download "$PRE_TAG" --repo "${GITHUB_REPOSITORY}" --dir app/firmware/beta --pattern 'flatshift-*' 2>/dev/null; then
-              BETA_VER="$PRE_TAG"
-            else
-              cp built-firmware/* app/firmware/beta/
-              BETA_VER="$CUR_TAG"
-            fi
+            STABLE_URL="$REPO_URL"
           fi
+
+          # Beta channel: pull directly from the latest GitHub Pre-Release (or fall back to main build if newer/none)
+          if [ -n "$PRE_TAG" ] && gh release download "$PRE_TAG" --repo "${GITHUB_REPOSITORY}" --dir app/firmware/beta --pattern 'flatshift-*' 2>/dev/null; then
+            BETA_VER="$PRE_TAG"
+            BETA_URL="${REPO_URL}/tag/${PRE_TAG}"
+          elif [[ "$CUR_VER" == *-* ]]; then
+            cp built-firmware/* app/firmware/beta/
+            BETA_VER="$CUR_TAG"
+            BETA_URL="$REPO_URL"
+          else
+            cp app/firmware/stable/* app/firmware/beta/
+            BETA_VER="$STABLE_VER"
+            BETA_URL="$STABLE_URL"
+          fi
+
           stable_files=$(ls -1 app/firmware/stable 2>/dev/null | jq -Rnc '[inputs]')
           beta_files=$(ls -1 app/firmware/beta 2>/dev/null | jq -Rnc '[inputs]')
           jq -n \
-            --arg sv "$STABLE_VER" --arg bv "$BETA_VER" \
+            --arg sv "$STABLE_VER" --arg su "$STABLE_URL" \
+            --arg bv "$BETA_VER" --arg bu "$BETA_URL" \
             --argjson sf "$stable_files" --argjson bf "$beta_files" \
             '{
               default: "stable",
               channels: {
-                stable: { version: $sv, path: "firmware/stable", files: $sf },
-                beta:   { version: $bv, path: "firmware/beta",   files: $bf }
+                stable: { version: $sv, url: $su, path: "firmware/stable", files: $sf },
+                beta:   { version: $bv, url: $bu, path: "firmware/beta",   files: $bf }
               },
               files: $sf
             }' > app/firmware/manifest.json

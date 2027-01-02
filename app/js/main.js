@@ -205,11 +205,18 @@ function updateChannelUI() {
   const info = activeChannelInfo();
   const label = channel === 'beta' ? `Beta${info.version ? ` (${info.version})` : ''}` : `Stable${info.version ? ` (${info.version})` : ''}`;
   const note = $('channel-note');
-  if (note) setText(note, `Downloads and the Install button currently target ${label}. Connecting auto-detects whichever firmware is already on your board.`);
+  if (note) {
+    const relUrl = info.url || 'https://github.com/GameRiot6408/FlatShift/releases';
+    note.replaceChildren(
+      `Downloads and the Install button currently target ${label} (`,
+      h('a', { href: relUrl, text: 'release notes' }),
+      '). Connecting auto-detects whichever firmware is already on your board.',
+    );
+  }
   for (const a of document.querySelectorAll('a[data-file]')) {
     a.href = info.files.includes(a.dataset.file)
       ? `${info.path}/${a.dataset.file}`
-      : 'https://github.com/GameRiot6408/FlatShift/releases';
+      : (info.url || 'https://github.com/GameRiot6408/FlatShift/releases');
   }
 }
 
