@@ -181,10 +181,12 @@ function activeChannelInfo() {
 }
 
 function updateChannelUI() {
+  const sw = $('channel-switch');
   const stBtn = $('ch-stable');
   const btBtn = $('ch-beta');
   const hasStable = !!manifest.channels.stable;
   const hasBeta = !!manifest.channels.beta;
+  if (sw) sw.hidden = !(hasStable && hasBeta);
   if (hasStable && !hasBeta) channel = 'stable';
   else if (hasBeta && !hasStable) channel = 'beta';
   const stVer = manifest.channels.stable?.version;
@@ -210,7 +212,9 @@ function updateChannelUI() {
     note.replaceChildren(
       `Downloads and the Install button currently target ${label} (`,
       h('a', { href: relUrl, text: 'release notes' }),
-      '). Connecting auto-detects whichever firmware is already on your board.',
+      ').',
+      h('br'),
+      'Connecting auto-detects whichever firmware is already on your board.',
     );
   }
   for (const a of document.querySelectorAll('a[data-file]')) {

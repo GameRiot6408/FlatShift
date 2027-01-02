@@ -241,6 +241,13 @@ test('auto-detect protocol & dual-channel manifest', () => {
   assert.equal(dual.channels.stable.version, 'v0.10.0');
   assert.equal(dual.channels.beta.path, 'firmware/beta');
 
+  const stableOnly = normalizeManifest({
+    default: 'stable',
+    channels: { stable: { version: 'v0.11.0', path: 'firmware/stable', files: ['flatshift-esp32c3.bin'] } },
+  });
+  assert.equal(stableOnly.default, 'stable');
+  assert.equal(stableOnly.channels.beta, undefined);
+
   const legacy = normalizeManifest({ files: [] });
   assert.deepEqual(legacy.channels, {});
 });

@@ -1,0 +1,115 @@
+name: Sync setup page from releases
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    name: sync setup page from releases
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pull Stable and newer Beta from GitHub Releases
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, urllib.request
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          owner, name = repo.split("/", 1)
+          repo_url = f"https://github.com/{repo}/releases"
+          pages_url = f"https://{owner.lower()}.github.io/{name}/firmware/manifest.json"
+
+          def semver(tag):
+              s = tag.lstrip("v").strip()
+              main, _, pre = s.partition("-")
+              nums = tuple(int(x) for x in main.split(".") if x.isdigit()) or (0,)
+              if not pre:
+                  return (nums, 1, ())
+              parts = tuple((0, int(p)) if p.isdigit() else (1, p) for p in re.split(r"[.-]", pre))
+              return (nums, 0, parts)
+
+          out = subprocess.check_output(["gh", "api", f"repos/{repo}/releases?per_page=30"], text=True)
+          rels = [r for r in json.loads(out) if not r.get("draft")]
+          stables = sorted([r for r in rels if not r.get("prerelease")], key=lambda r: semver(r["tag_name"]), reverse=True)
+          betas = sorted([r for r in rels if r.get("prerelease")], key=lambda r: semver(r["tag_name"]), reverse=True)
+
+          stable_tag = stables[0]["tag_name"] if stables else ""
+          beta_tag = betas[0]["tag_name"] if betas else ""
+          if stable_tag and beta_tag and semver(beta_tag) <= semver(stable_tag):
+              beta_tag = ""
+
+          # On scheduled polls, skip deploying if live Pages already serves the exact same releases.
+          if os.environ.get("EVENT_NAME") == "schedule":
+              try:
+                  live = json.loads(urllib.request.urlopen(pages_url, timeout=10).read().decode())
+                  live_s = live.get("channels", {}).get("stable", {}).get("version", "")
+                  live_b = live.get("channels", {}).get("beta", {}).get("version", "")
+                  if live_s == stable_tag and live_b == beta_tag:
+                      print(f"Already up to date (stable={live_s}, beta={live_b or 'none'}). Skipping deploy.")
+                      with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+                          fh.write("changed=false\n")
+                      raise SystemExit(0)
+              except SystemExit:
+                  raise
+              except Exception as e:
+                  print("Could not read live manifest, proceeding with sync:", e)
+
+          def download(tag, dest):
+              os.makedirs(dest, exist_ok=True)
+              r = subprocess.run(["gh", "release", "download", tag, "--repo", repo, "--dir", dest, "--pattern", "flatshift-*"], capture_output=True)
+              return r.returncode == 0 and bool(os.listdir(dest))
+
+          channels = {}
+          if stable_tag and download(stable_tag, "app/firmware/stable"):
+              channels["stable"] = {
+                  "version": stable_tag,
+                  "url": f"{repo_url}/tag/{stable_tag}",
+                  "path": "firmware/stable",
+                  "files": sorted(os.listdir("app/firmware/stable")),
+              }
+          if beta_tag and download(beta_tag, "app/firmware/beta"):
+              channels["beta"] = {
+                  "version": beta_tag,
+                  "url": f"{repo_url}/tag/{beta_tag}",
+                  "path": "firmware/beta",
+                  "files": sorted(os.listdir("app/firmware/beta")),
+              }
+
+          if not channels:
+              raise SystemExit("No downloadable firmware release assets found.")
+
+          default_ch = "stable" if "stable" in channels else "beta"
+          manifest = {"default": default_ch, "channels": channels, "files": channels[default_ch]["files"]}
+          with open("app/firmware/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+          print(json.dumps(manifest, indent=2))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write("changed=true\n")
+          PY
+      - uses: actions/configure-pages@v5
+        if: steps.sync.outputs.changed == 'true'
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.sync.outputs.changed == 'true'
+        with:
+          path: app
+      - id: deploy
+        if: steps.sync.outputs.changed == 'true'
+        uses: actions/deploy-pages@v4

@@ -109,56 +109,97 @@ jobs:
           pattern: firmware-*
           merge-multiple: true
           path: built-firmware
-      - name: Pull Stable and Beta firmware from GitHub Releases
+      - name: Pull Stable and newer Beta firmware from GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          CUR_VER=$(sed -n 's/^#define FLATSHIFT_VERSION "\([^"]*\)"/\1/p' firmware/FlatShift/src/platform.h)
-          CUR_TAG="v${CUR_VER}"
-          REPO_URL="https://github.com/${GITHUB_REPOSITORY}/releases"
-          STABLE_TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name // ""' 2>/dev/null || echo "")
-          PRE_TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20" --jq '[.[] | select(.prerelease and (.draft | not))][0].tag_name // ""' 2>/dev/null || echo "")
-          mkdir -p app/firmware/stable app/firmware/beta
+          python3 - <<'PY'
+          import json, os, re, shutil, subprocess
 
-          # Stable channel: pull directly from the latest non-prerelease GitHub Release
-          if [ -n "$STABLE_TAG" ] && gh release download "$STABLE_TAG" --repo "${GITHUB_REPOSITORY}" --dir app/firmware/stable --pattern 'flatshift-*' 2>/dev/null; then
-            STABLE_VER="$STABLE_TAG"
-            STABLE_URL="${REPO_URL}/tag/${STABLE_TAG}"
-          else
-            cp built-firmware/* app/firmware/stable/
-            STABLE_VER="$CUR_TAG"
-            STABLE_URL="$REPO_URL"
-          fi
+          repo = os.environ["GITHUB_REPOSITORY"]
+          repo_url = f"https://github.com/{repo}/releases"
+          plat = open("firmware/FlatShift/src/platform.h", encoding="utf-8").read()
+          cur_ver = re.search(r'#define FLATSHIFT_VERSION "([^"]+)"', plat).group(1)
+          cur_tag = f"v{cur_ver}"
 
-          # Beta channel: pull directly from the latest GitHub Pre-Release (or fall back to main build if newer/none)
-          if [ -n "$PRE_TAG" ] && gh release download "$PRE_TAG" --repo "${GITHUB_REPOSITORY}" --dir app/firmware/beta --pattern 'flatshift-*' 2>/dev/null; then
-            BETA_VER="$PRE_TAG"
-            BETA_URL="${REPO_URL}/tag/${PRE_TAG}"
-          elif [[ "$CUR_VER" == *-* ]]; then
-            cp built-firmware/* app/firmware/beta/
-            BETA_VER="$CUR_TAG"
-            BETA_URL="$REPO_URL"
-          else
-            cp app/firmware/stable/* app/firmware/beta/
-            BETA_VER="$STABLE_VER"
-            BETA_URL="$STABLE_URL"
-          fi
+          def semver(tag):
+              s = tag.lstrip("v").strip()
+              main, _, pre = s.partition("-")
+              nums = tuple(int(x) for x in main.split(".") if x.isdigit()) or (0,)
+              if not pre:
+                  return (nums, 1, ())
+              parts = tuple((0, int(p)) if p.isdigit() else (1, p) for p in re.split(r"[.-]", pre))
+              return (nums, 0, parts)
 
-          stable_files=$(ls -1 app/firmware/stable 2>/dev/null | jq -Rnc '[inputs]')
-          beta_files=$(ls -1 app/firmware/beta 2>/dev/null | jq -Rnc '[inputs]')
-          jq -n \
-            --arg sv "$STABLE_VER" --arg su "$STABLE_URL" \
-            --arg bv "$BETA_VER" --arg bu "$BETA_URL" \
-            --argjson sf "$stable_files" --argjson bf "$beta_files" \
-            '{
-              default: "stable",
-              channels: {
-                stable: { version: $sv, url: $su, path: "firmware/stable", files: $sf },
-                beta:   { version: $bv, url: $bu, path: "firmware/beta",   files: $bf }
-              },
-              files: $sf
-            }' > app/firmware/manifest.json
-          cat app/firmware/manifest.json
+          rels = []
+          try:
+              out = subprocess.check_output(["gh", "api", f"repos/{repo}/releases?per_page=30"], text=True)
+              rels = [r for r in json.loads(out) if not r.get("draft")]
+          except Exception as e:
+              print("Warning: could not list releases:", e)
+
+          stables = [r for r in rels if not r.get("prerelease")]
+          betas = [r for r in rels if r.get("prerelease")]
+          stables.sort(key=lambda r: semver(r["tag_name"]), reverse=True)
+          betas.sort(key=lambda r: semver(r["tag_name"]), reverse=True)
+
+          def download(tag, dest):
+              os.makedirs(dest, exist_ok=True)
+              r = subprocess.run(["gh", "release", "download", tag, "--repo", repo, "--dir", dest, "--pattern", "flatshift-*"], capture_output=True)
+              return r.returncode == 0 and bool(os.listdir(dest))
+
+          def copy_built(dest):
+              os.makedirs(dest, exist_ok=True)
+              for f in os.listdir("built-firmware"):
+                  shutil.copy2(os.path.join("built-firmware", f), os.path.join(dest, f))
+
+          # Pick highest SemVer Stable release (or current main build if main is a newer non-prerelease version)
+          best_stable = stables[0]["tag_name"] if stables else ""
+          if "-" not in cur_ver and (not best_stable or semver(cur_tag) > semver(best_stable)):
+              copy_built("app/firmware/stable")
+              stable_ver, stable_url = cur_tag, repo_url
+          elif best_stable and download(best_stable, "app/firmware/stable"):
+              stable_ver, stable_url = best_stable, f"{repo_url}/tag/{best_stable}"
+          else:
+              copy_built("app/firmware/stable")
+              stable_ver, stable_url = cur_tag, repo_url
+
+          # Pick highest SemVer Beta ONLY if strictly newer than Stable (obsolete pre-releases disappear automatically!)
+          best_beta = betas[0]["tag_name"] if betas else ""
+          beta_src = None
+          if best_beta and semver(best_beta) > semver(stable_ver):
+              beta_src = ("release", best_beta)
+          if "-" in cur_ver and semver(cur_tag) > semver(stable_ver):
+              if not beta_src or semver(cur_tag) > semver(beta_src[1]):
+                  beta_src = ("built", cur_tag)
+
+          channels = {
+              "stable": {
+                  "version": stable_ver,
+                  "url": stable_url,
+                  "path": "firmware/stable",
+                  "files": sorted(os.listdir("app/firmware/stable")),
+              }
+          }
+          if beta_src:
+              kind, btag = beta_src
+              if kind == "release" and download(btag, "app/firmware/beta"):
+                  burl = f"{repo_url}/tag/{btag}"
+              else:
+                  copy_built("app/firmware/beta")
+                  burl = f"{repo_url}/tag/{btag}" if kind == "release" else repo_url
+              channels["beta"] = {
+                  "version": btag,
+                  "url": burl,
+                  "path": "firmware/beta",
+                  "files": sorted(os.listdir("app/firmware/beta")),
+              }
+
+          manifest = {"default": "stable", "channels": channels, "files": channels["stable"]["files"]}
+          with open("app/firmware/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+          print(json.dumps(manifest, indent=2))
+          PY
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
