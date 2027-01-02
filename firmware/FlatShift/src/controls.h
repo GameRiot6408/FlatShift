@@ -396,8 +396,8 @@ class Controls {
   static const int8_t MAX_QUEUE = 10;
   static const uint8_t LADDER_SETTLE_MS = 15;
   static const uint8_t SHIFTER_XY_SETTLE_MS = 12;
-  static const int16_t HALL_ON_DELTA = 300;
-  static const int16_t HALL_OFF_DELTA = 210;
+  static const int16_t HALL_ON_DELTA = 240;
+  static const int16_t HALL_OFF_DELTA = 160;
 
   struct State {
     uint8_t in[MAX_POSITIONS];

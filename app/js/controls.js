@@ -209,11 +209,11 @@ export function learnModifier(label) {
         this.done = true;
         return;
       }
-      // 2. Check for analog SS49E Hall sensor excursion (>= 340 counts away from rest).
+      // 2. Check for analog SS49E Hall sensor excursion (>= 260 counts away from rest).
       for (const [src, rest] of baseRest) {
         const p = pins.pins.get(src);
         if (!p || p.between < 3) continue;
-        if (Math.abs(p.now - rest) >= 340) {
+        if (Math.abs(p.now - rest) >= 260) {
           this.mod = { wire: src, analog: true, rest };
           this.found = 'Detected linear Hall sensor (SS49E).';
           this.done = true;
@@ -272,15 +272,15 @@ export const KINDS = [
         see(now) {
           pins.see(now.levels);
           if (!yAxis) {
-            const p = pins.moving(850);
+            const p = pins.moving(380);
             if (!p) return;
             // Remember which side was visited first (front gear!)
             if (!yFirstSide) {
-              if (p.max - p.first > 350) yFirstSide = +1;
-              else if (p.first - p.min > 350) yFirstSide = -1;
+              if (p.max - p.first > 160) yFirstSide = +1;
+              else if (p.first - p.min > 160) yFirstSide = -1;
             }
-            const reachedBoth = p.max - p.first > 350 && p.first - p.min > 350;
-            if (!reachedBoth || !Analog.still(p) || Math.abs(p.now - p.first) > 260) {
+            const reachedBoth = p.max - p.first > 160 && p.first - p.min > 160;
+            if (!reachedBoth || !Analog.still(p) || Math.abs(p.now - p.first) > 140) {
               this.found = reachedBoth ? 'Return to Neutral and hold still for a moment.' : 'Moving front/back detected. Push both front and rear, then Neutral.';
               return;
             }
@@ -298,11 +298,11 @@ export const KINDS = [
             if (p.src === yAxis.src || !Analog.still(p)) continue;
             const list = stops.get(p.src) ?? stops.set(p.src, []).get(p.src);
             const v = Analog.mean(p);
-            const same = list.findIndex((x) => Math.abs(x - v) < 180);
+            const same = list.findIndex((x) => Math.abs(x - v) < 100);
             if (same < 0) list.push(v);
             else list[same] = v;
           }
-          const px = pins.moving(450, [yAxis.src]);
+          const px = pins.moving(260, [yAxis.src]);
           const cols = px ? (stops.get(px.src) ?? []).slice(0, 6) : [];
           this.enough = cols.length >= 2;
           if (px && cols.length >= 2) {

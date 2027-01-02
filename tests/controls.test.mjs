@@ -182,3 +182,31 @@ test('shifter_btn: learns switch/A3144 gears and supports G29 Reverse + software
   const placed = place([g29], { controls: 10 }, 0, []);
   assert.equal(placed[0].out, 0);
 });
+
+test('shifter_xy: learns compact 1-magnet coaxial edge-rocking Hall sensors', () => {
+  const l = learner('shifter_xy');
+  // Realistic 1-magnet 6x2mm coaxial dipole counts at r = 4.65 mm:
+  // Y (+/-16 deg): 1708 <-> 2048 <-> 2388 (~680 counts total)
+  for (const vy of [2048, 2220, 2388, 2220, 2048, 1875, 1708, 1875, ...Array(12).fill(2048)]) {
+    l.see(frame([], [], { 129: vy, 130: 2048 + (vy % 4) * 5 }));
+  }
+  assert.match(l.ask, /column/i);
+  // X (-14, 0, +14, +26.5 deg): 1750, 2048, 2345, 2597 (~250-300 counts per column)
+  for (const vx of [1750, 2048, 2345, 2597]) {
+    for (let i = 0; i < 12; i++) l.see(frame([], [], { 129: 2048, 130: vx + (i % 3) * 4 }));
+  }
+  assert.ok(l.enough);
+  const c = l.result[0];
+  assert.equal(c.option, 4);
+  assert.equal(c.src[0], 129);
+  assert.equal(c.src[1], 130);
+  assert.deepEqual(c.src.slice(4, 8), [109, 128, 146, 162]);
+
+  // Softer SS49E Push-Down excursion (+280 counts) also auto-detects cleanly
+  const mp = learnModifier('Push-Down');
+  for (let i = 0; i < 6; i++) mp.see(frame([], [], { 131: 2048 }));
+  mp.see(frame([], [], { 131: 2330 }));
+  assert.ok(mp.done);
+  assert.equal(mp.mod.wire, 131);
+  assert.equal(mp.mod.analog, true);
+});
