@@ -19,6 +19,8 @@ One command per line at any baud rate over USB (115200 on a UART). Settings are 
 | `find` | Find the pins again |
 | `forget` | Delete all Bluetooth pairings |
 | `defaults` | Factory settings |
+| `ffb zero\|test` | *(ESP32-S3 FFB builds)* Save current AS5600 angle as Neutral (`zero`) or fire a 110 ms racecar thonk test pulse (`test`) |
+| `sim <rpm> <redline> <clutch> <throttle> <speed> <gear> [flags]` | *(ESP32-S3 FFB builds)* Feed live SimHub telemetry over USB CDC or `Serial1` (`GPIO 17/18`) for clutch lockout, 40 Hz gear grind, synchro drag, load exit lock, missed-shift kickout, and RPM vibration |
 
 Replies are JSON lines with `t` set to `hello`, `cfg`, `control`, `sdef`, `cdefs`, `cdef`, `schema_end`, `ok` or `err`.
 

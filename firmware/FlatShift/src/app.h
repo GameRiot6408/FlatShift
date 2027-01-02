@@ -6,6 +6,7 @@
 #include <stdlib.h>
 
 #include "config.h"
+#include "ffb_engine.h"
 #include "finder.h"
 #include "link_ble.h"
 #include "link_usb.h"
@@ -69,6 +70,9 @@ class App {
     queued_.clear();
     touched_.clear();
     startScanning();
+#if FLATSHIFT_FFB
+    ffb_.begin(cfg_);
+#endif
 #if FS_HAS_BLE && FS_HAS_USB
     // Plugged into a PC: stay wired. Otherwise use Bluetooth.
     for (uint8_t i = 0; i < 150 && !usb_.ready(); i++) delay(10);
@@ -126,6 +130,9 @@ class App {
   const Buttons& buttons() const { return now_; }
   const uint16_t* axes() const { return controls_.axes; }
   bool fault() const { return fault_; }
+#if FLATSHIFT_FFB
+  FfbEngine& ffb() { return ffb_; }
+#endif
 #if defined(FS_PLATFORM_HOST)
   HostLink host;
 #endif
@@ -168,6 +175,9 @@ class App {
     cfg_.pinsKnown = 1;
     saveConfig(cfg_);
     startScanning();
+#if FLATSHIFT_FFB
+    ffb_.begin(cfg_);
+#endif
     // The button used for finding is probably still held, which is fine: idle
     // is the level most inputs share.
     pending_ |= SHOW_CONFIG;
@@ -206,6 +216,9 @@ class App {
     else
       controls_.readAnalog((uint16_t)nowMs);
     controls_.update(raw_, debouncer_.state(), (uint16_t)nowMs, cfg_.tapMs, now_);
+#if FLATSHIFT_FFB
+    ffb_.applyHidButtons(now_);
+#endif
     if (!(now_ == queued_)) {
       queued_ = now_;
       outbox_.push(now_);
@@ -431,6 +444,9 @@ class App {
     } else if (!strcmp_P(cmd, PSTR("learn"))) {
       if (!number(p, v) || v < 0 || v > 1) return error(F("learn 0|1"));
       startScanning();
+#if FLATSHIFT_FFB
+    ffb_.begin(cfg_);
+#endif
       if (v) learnStart();
       done(F("learn"));
     } else if (!strcmp_P(cmd, PSTR("find"))) {
@@ -438,6 +454,9 @@ class App {
       if (!cfg_.chips) cfg_.chips = 3;
       cfg_.pinsKnown = 0;  // the old pins stay saved until new ones are found
       startScanning();
+#if FLATSHIFT_FFB
+    ffb_.begin(cfg_);
+#endif
       pending_ |= SHOW_CONFIG;
       done(F("find"));
 #else
@@ -447,6 +466,9 @@ class App {
       defaultConfig(cfg_);
       saveConfig(cfg_);
       startScanning();
+#if FLATSHIFT_FFB
+    ffb_.begin(cfg_);
+#endif
       pending_ = SHOW_ALL & ~SHOW_HELLO;
       done(F("defaults"));
     } else if (!strcmp_P(cmd, PSTR("forget"))) {
@@ -454,6 +476,12 @@ class App {
       if (bleOn_) ble_.forget();
 #endif
       done(F("forget"));
+#if FLATSHIFT_FFB
+    } else if (!strcmp_P(cmd, PSTR("ffb"))) {
+      commandFfb(p);
+    } else if (!strcmp_P(cmd, PSTR("sim"))) {
+      commandSim(p);
+#endif
     } else {
       error(F("try: ? schema stream set control learn find defaults forget"));
     }
@@ -484,6 +512,17 @@ class App {
                       : !strcmp_P(key, PSTR("debounce")) ? &cfg_.debounceMs
                       : !strcmp_P(key, PSTR("tap"))      ? &cfg_.tapMs
                       : !strcmp_P(key, PSTR("power"))    ? reinterpret_cast<uint8_t*>(power)
+#if FLATSHIFT_FFB
+                      : !strcmp_P(key, PSTR("ffb_prof"))  ? &cfg_.ffbProfile
+                      : !strcmp_P(key, PSTR("ffb_gain"))  ? &cfg_.ffbGain
+                      : !strcmp_P(key, PSTR("ffb_max"))   ? &cfg_.ffbMaxPwm
+                      : !strcmp_P(key, PSTR("ffb_lock"))  ? &cfg_.ffbLockout
+                      : !strcmp_P(key, PSTR("ffb_grind")) ? &cfg_.ffbGrind
+                      : !strcmp_P(key, PSTR("ffb_vib"))   ? &cfg_.ffbVib
+                      : !strcmp_P(key, PSTR("ffb_seq"))   ? &cfg_.ffbSeq
+                      : !strcmp_P(key, PSTR("ffb_push"))  ? &cfg_.ffbPushMode
+                      : !strcmp_P(key, PSTR("ffb_out"))   ? &cfg_.ffbOut
+#endif
                                                          : nullptr;
     if (!target) return error(F("unknown setting"));
     if (v < (target == reinterpret_cast<uint8_t*>(power) ? -100 : 0) || v > 250) return error(F("value out of range"));
@@ -548,10 +587,41 @@ class App {
 
   void applied(bool rescan) {
     saveConfig(cfg_);
+#if FLATSHIFT_FFB
+    ffb_.applyConfig(cfg_);
+#endif
     if (rescan) startScanning();
     pending_ |= SHOW_CONFIG;
     done(F("set"));
   }
+
+#if FLATSHIFT_FFB
+  void commandFfb(char*& p) {
+    const char* sub = token(p);
+    if (!sub) return error(F("ffb zero|test"));
+    if (!strcmp_P(sub, PSTR("zero"))) {
+      ffb_.captureNeutral(cfg_);
+      saveConfig(cfg_);
+      pending_ |= SHOW_CONFIG;
+      return done(F("ffb"));
+    }
+    if (!strcmp_P(sub, PSTR("test"))) {
+      ffb_.triggerTestPulse(millis());
+      return done(F("ffb"));
+    }
+    error(F("ffb zero|test"));
+  }
+
+  void commandSim(char*& p) {
+    long v[7] = {0, 7000, 100, 0, 0, 0, 0};
+    for (uint8_t i = 0; i < 7; i++) {
+      if (!number(p, v[i])) break;
+    }
+    ffb_.setTelemetry((uint16_t)(v[0] < 0 ? 0 : v[0]), (uint16_t)(v[1] < 1000 ? 7000 : v[1]),
+                      (uint8_t)(v[2] < 0 ? 0 : v[2]), (uint8_t)(v[3] < 0 ? 0 : v[3]),
+                      (uint16_t)(v[4] < 0 ? 0 : v[4]), (int8_t)v[5], (uint8_t)(v[6] < 0 ? 0 : v[6]), millis());
+  }
+#endif
 
   void field(const __FlashStringHelper* name, long value) {
     tx_.print(F(",\""));
@@ -574,6 +644,7 @@ class App {
       tx_.print('"');
       field(F("proto"), FLATSHIFT_PROTOCOL);
       field(F("schema"), 1);
+      field(F("ffb"), FLATSHIFT_FFB);
       field(F("ble"), FS_HAS_BLE);
       field(F("usb"), FS_HAS_USB);
       field(F("canfind"), FS_CAN_FIND);
@@ -594,6 +665,17 @@ class App {
     field(F("debounce"), cfg_.debounceMs);
     field(F("power"), cfg_.power);
     field(F("tap"), cfg_.tapMs);
+#if FLATSHIFT_FFB
+    field(F("ffb_prof"), cfg_.ffbProfile);
+    field(F("ffb_gain"), cfg_.ffbGain);
+    field(F("ffb_max"), cfg_.ffbMaxPwm);
+    field(F("ffb_lock"), cfg_.ffbLockout);
+    field(F("ffb_grind"), cfg_.ffbGrind);
+    field(F("ffb_vib"), cfg_.ffbVib);
+    field(F("ffb_seq"), cfg_.ffbSeq);
+    field(F("ffb_push"), cfg_.ffbPushMode);
+    field(F("ffb_out"), cfg_.ffbOut);
+#endif
     tx_.print(F("}\n"));
   }
 
@@ -741,6 +823,9 @@ class App {
   TxBuffer<512> tx_;
   Route route_ = ROUTE_NONE;
   Controls controls_;
+#if FLATSHIFT_FFB
+  FfbEngine ffb_;
+#endif
   Bits raw_, before_, touched_;
   Buttons now_, queued_;
   uint16_t axesSent_[AXES] = {0};

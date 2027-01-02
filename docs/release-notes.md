@@ -1,23 +1,17 @@
-Universal H-Pattern & Sequential Shifter support (`v0.11.0-beta.2` pre-release) alongside steering wheel buttons, encoders, rotary switches, toggles, D-pads, pots, paddles, joysticks, and analog handbrakes — all on one controller.
+Universal H-Pattern, Sequential, & Active Force-Feedback Shifter support (`v0.11.0-beta.3` pre-release) alongside steering wheel buttons, encoders, rotary switches, toggles, D-pads, pots, paddles, joysticks, and analog handbrakes — all on one controller.
 
-### What's New in `v0.11.0-beta.2`
-- **Self-Describing Firmware UI Schema (`schema` command, `PROGMEM`-only)**: Firmware now declares its settings (`sdef`), supported control types (`cdefs`), and future custom control definitions (`cdef`, IDs `10..31` with dropdowns, toggles, sliders, and generic learners) directly from Flash (`0` hot-loop CPU cycles, `1` byte RAM). Future firmware features automatically appear in the online configurator without updating the web app, while older `v0.10.0` boards remain 100% compatible.
-- **2-Axis Analog Shifters (`shifter_xy`)**: Works with linear Hall sensors (`SS49E`, including compact 1-magnet coaxial edge-rocking rigs) or potentiometers for any 4+R, 5+R, 6+R, 7+R, or up to 12+R gate layout (`2..6` columns).
-- **Switch / Hall-per-Gear Shifters (`shifter_btn`)**: Works with microswitches, `A3144` digital Hall sensors, or `74HC165` shift-register inputs (`2..10` gates).
-- **Push-Down Double Gears (G29 & ETS2 16-Gear Ready)**:
-  - **Off** (standard gears)
-  - **G29 Reverse Only** (push down on the last gear for Reverse)
-  - **Double All Gears** (push-down doubles every gate — e.g., 7+R becomes 14+2R)
-  - **Double + Hold Latch (Hands-Free)** — press down once while entering a gear and it stays on the high/pushed-down gear until you return to Neutral, even if you release vertical pressure!
-- **Hardware or Software Sequential Mode**: Auto-switch H ↔ Sequential using an optional switch, `A3144`, or `SS49E` sensor — or toggle Sequential straight from the online setup page with zero extra hardware.
-- **Full Per-Shifter Customization**: Live 2D H-Gate Grid + moving stick crosshair in the online setup page, configurable Engagement Threshold, Push-Down Mode, Hold vs. Tap pulse output, Swap Sequential Direction, and simultaneous Shifter + Analog Handbrake on a single Pro Micro / RP2040 / ESP32.
-
-**Pre-release notice:** Published as a Beta pre-release for real-hardware testing alongside Stable `v0.10.0`. Config version bumped to `3` (protocol `3`, `schema: 1`).
-
-The easiest way to flash & configure is the [online setup page](https://gameriot6408.github.io/FlatShift/): it picks the right file for your board.
+### What's New in `v0.11.0-beta.3`
+- **Active Racecar Force-Feedback Shifter Engine (`flatshift-esp32s3-ffb.bin`, opt-in toggle in configurator)**:
+  - Runs at **1 kHz on Core 0** of ESP32-S3 with dual AS5600 12-bit magnetic encoders (`I²C0`/`I²C1`, 8.0:1 herringbone ratio → zero homing switches) and dual BTS7960 43A H-bridges (20 kHz silent PWM).
+  - **4 Car-Feel Profiles**: City Daily (light damped stop), Sports Car, **Racecar Dogbox (steep breakaway + active over-center *THONK* slam)**, and ETS2/ATS Truck (diesel idle rumble + 25 ms pneumatic range-latch kick).
+  - **Real Gearbox Telemetry Physics (`sim` command over USB or `UART1 GPIO 17/18`)**: Clutch lockout + HID gear suppression, 40 Hz gear grinding, velocity-based synchro drag, engine-load exit lock, active missed-shift kick-out, strict **zero-fighting X-axis cutout inside gear lanes (`|Y| > 5°`)**, and **PLA-safe 2.5 s stall thermal taper** (`38%` default continuous cap, `92%` short racecar bursts).
+  - **Zero Overhead on Standard Boards**: Compiled behind `FLATSHIFT_FFB=1` only for `flatshift-esp32s3-ffb.bin` — Pro Micro, RP2040, and non-FFB ESP32 builds remain 100% untouched.
+- **Self-Describing Firmware UI Schema (`schema` command, `PROGMEM`-only)**: Automatically renders all FFB sliders, profiles, toggles, and future firmware features in the configurator without web edits.
+- **Universal Passive Shifters (`shifter_xy` & `shifter_btn`)**: 2-axis linear Hall (`SS49E`) / pot or switch/Hall-per-gear shifters, 4+R to 12+R layouts, Push-Down Layer 2 double gears (G29 Reverse & ETS2 16-Gear hands-free latch), and H ↔ Sequential mode.
 
 | Board | File |
 |---|---|
+| ESP32-S3 **Active Force Feedback** | `flatshift-esp32s3-ffb.bin` |
 | ESP32-C3 (Super Mini) | `flatshift-esp32c3.bin` |
 | ESP32-C6 | `flatshift-esp32c6.bin` |
 | ESP32 | `flatshift-esp32.bin` |

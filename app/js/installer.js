@@ -8,7 +8,10 @@ const FILES = {
   'ESP32-S2': 'flatshift-esp32s2.bin',
   ESP32: 'flatshift-esp32.bin',
 };
-export const fileFor = (chip) => FILES[chip];
+const FFB_FILES = {
+  'ESP32-S3': 'flatshift-esp32s3-ffb.bin',
+};
+export const fileFor = (chip, ffb = false) => (ffb ? FFB_FILES[chip] : FILES[chip]);
 
 // The image starts at address 0 and is padded with 0xFF. Leave out the padding
 // and the settings area, so an update keeps the pins and the Bluetooth pairing.
@@ -54,8 +57,12 @@ export async function install(port, say, opts = {}) {
     } catch {
       throw new Error('No ESP32 answered on that port. Hold the BOOT button, tap RESET, let go, and try again.');
     }
-    const file = fileFor(loader.chip.CHIP_NAME);
-    if (!file) throw new Error(`There is no build for the ${loader.chip.CHIP_NAME} yet.`);
+    const ffb = !!opts.ffb;
+    const file = fileFor(loader.chip.CHIP_NAME, ffb);
+    if (!file) {
+      if (ffb) throw new Error(`Force Feedback firmware requires an ESP32-S3 board. Turn off Force Feedback to install standard firmware on this ${loader.chip.CHIP_NAME}.`);
+      throw new Error(`There is no build for the ${loader.chip.CHIP_NAME} yet.`);
+    }
     const res = await fetch(`${basePath}/${file}`);
     if (!res.ok) throw new Error('The firmware file is not on this site yet. Get it from the GitHub releases page.');
     const parts = segments(new Uint8Array(await res.arrayBuffer()));

@@ -39,6 +39,7 @@ jobs:
           - { name: esp32c6, core: 'esp32:esp32', fqbn: 'esp32:esp32:esp32c6:CDCOnBoot=cdc', ext: merged.bin, ble: true }
           - { name: esp32, core: 'esp32:esp32', fqbn: 'esp32:esp32:esp32', ext: merged.bin, ble: true }
           - { name: esp32s3, core: 'esp32:esp32', fqbn: 'esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc', ext: merged.bin, ble: true }
+          - { name: esp32s3-ffb, core: 'esp32:esp32', fqbn: 'esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc', ext: merged.bin, ble: true, extra_flags: '-DFLATSHIFT_FFB=1' }
           - { name: esp32s2, core: 'esp32:esp32', fqbn: 'esp32:esp32:esp32s2:CDCOnBoot=cdc', ext: merged.bin }
           - { name: rp2040, core: 'rp2040:rp2040', fqbn: 'rp2040:rp2040:rpipico:usbstack=tinyusb', ext: uf2 }
           - { name: rp2350, core: 'rp2040:rp2040', fqbn: 'rp2040:rp2040:rpipico2:usbstack=tinyusb', ext: uf2 }
@@ -62,12 +63,14 @@ jobs:
         env:
           FQBN: ${{ matrix.fqbn }}
           FCPU: ${{ matrix.fcpu }}
+          EXTRA_FLAGS: ${{ matrix.extra_flags }}
           NAME: ${{ matrix.name }}
           EXT: ${{ matrix.ext }}
         run: |
           props=()
           case "$FQBN" in arduino:avr:*) props+=(--build-property 'build.usb_product="FlatShift Wheel"') ;; esac
           if [ -n "$FCPU" ]; then props+=(--build-property "build.f_cpu=$FCPU"); fi
+          if [ -n "$EXTRA_FLAGS" ]; then props+=(--build-property "compiler.cpp.extra_flags=$EXTRA_FLAGS"); fi
           arduino-cli compile --warnings default --fqbn "$FQBN" "${props[@]}" --output-dir out firmware/FlatShift
           mkdir dist
           cp "out/FlatShift.ino.$EXT" "dist/flatshift-$NAME.${EXT#merged.}"

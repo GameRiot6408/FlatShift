@@ -7,7 +7,7 @@ import {
   applyShifterModifier, freeButtons, kindsFor, learnModifier, outputs, place, plainButtons, readingOffset, shifterLabels, wires,
 } from '../app/js/controls.js';
 import { Board, isPrerelease, supportedProtocol, supportsShifter } from '../app/js/board.js';
-import { normalizeManifest } from '../app/js/installer.js';
+import { fileFor, normalizeManifest } from '../app/js/installer.js';
 
 const learner = (id) => { const k = KINDS.find((x) => x.id === id); return Object.assign(k.learner(), { ask0: k.ask }); };
 const frame = (on = [], touched = [], levels = {}) => ({
@@ -283,4 +283,9 @@ test('firmware-driven schema: renders future settings & new control types withou
   // Dual-analog custom control (id 11) reports both pins via wires()
   b.receive('{"t":"cdef","id":11,"n":"Dual paddle","lr":"analog_two","v":"axis","out":"axis"}');
   assert.deepEqual(wires({ type: 11, src: [128, 129] }, b.schema), [128, 129]);
+
+  // Force Feedback install toggle selects ESP32-S3 FFB binary and rejects non-S3 chips
+  assert.equal(fileFor('ESP32-S3', false), 'flatshift-esp32s3.bin');
+  assert.equal(fileFor('ESP32-S3', true), 'flatshift-esp32s3-ffb.bin');
+  assert.equal(fileFor('ESP32-C3', true), undefined);
 });

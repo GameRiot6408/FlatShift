@@ -27,6 +27,19 @@ struct Config {
   int8_t power;        // Bluetooth transmit power, dBm
   uint8_t tapMs;       // how long encoder and switch taps last
   Control controls[MAX_CONTROLS];
+#if FLATSHIFT_FFB
+  uint8_t ffbProfile;   // 0=Daily, 1=Sport, 2=Racecar, 3=Truck
+  uint8_t ffbGain;      // 0..100 %
+  uint8_t ffbMaxPwm;    // 20..95 % continuous stall cap
+  uint8_t ffbLockout;   // 0=Off, 1=On (clutch lockout + grind + kickout)
+  uint8_t ffbGrind;     // 0..100 % 40 Hz grind intensity
+  uint8_t ffbVib;       // 0..100 % engine RPM / idle vibration
+  uint8_t ffbSeq;       // 0=H-pattern 7+R, 1=Software Sequential
+  uint8_t ffbPushMode;  // 0=Off, 1=G29 Rev, 2=Double Live, 3=Double Latch
+  uint8_t ffbOut;       // 0..40 first HID button for FFB shifter
+  uint16_t ffbZeroY;    // 0..4095 AS5600 Neutral Y
+  uint16_t ffbZeroX;    // 0..4095 AS5600 Neutral X
+#endif
   uint16_t check;
 };
 
@@ -35,8 +48,24 @@ static inline void defaultConfig(Config& c) {
   c.magic = CONFIG_MAGIC;
   c.version = CONFIG_VERSION;
   c.pins = DEFAULT_PINS;
+#if FLATSHIFT_FFB
+  c.pinsKnown = 1;
+  c.chips = 0;  // Standalone active FFB shifter ready immediately (raise if 74HC165 wheel attached)
+  c.ffbProfile = 2;  // Racecar Dogbox THONK default
+  c.ffbGain = 80;
+  c.ffbMaxPwm = 38;  // PLA-safe continuous stall cap (short 92% bursts still deliver full racecar THONK!)
+  c.ffbLockout = 1;
+  c.ffbGrind = 75;
+  c.ffbVib = 45;
+  c.ffbSeq = 0;
+  c.ffbPushMode = 3;  // Hands-free Layer 2 double-gear latch
+  c.ffbOut = 0;
+  c.ffbZeroY = 2048;
+  c.ffbZeroX = 2048;
+#else
   c.pinsKnown = FS_CAN_FIND ? 0 : 1;
   c.chips = 3;
+#endif
   c.debounceMs = 5;
   c.power = 6;  // ample across a desk; small boards misbehave near maximum
   c.tapMs = 20;
@@ -62,7 +91,13 @@ static inline bool settingsValid(const Config& c) {
   return pinAllowed(c.pins.data) && pinAllowed(c.pins.clk) && pinAllowed(c.pins.load) && c.pins.data != c.pins.clk &&
          c.pins.data != c.pins.load && c.pins.clk != c.pins.load && c.pinsKnown <= 1 &&
          c.chips <= MAX_CHIPS && c.debounceMs >= 1 && c.debounceMs <= 50 && c.power >= -12 && c.power <= 9 &&
-         c.tapMs >= 5 && c.tapMs <= 200;
+         c.tapMs >= 5 && c.tapMs <= 200
+#if FLATSHIFT_FFB
+         && c.ffbProfile <= 3 && c.ffbGain <= 100 && c.ffbMaxPwm >= 15 && c.ffbMaxPwm <= 95 &&
+         c.ffbLockout <= 1 && c.ffbGrind <= 100 && c.ffbVib <= 100 && c.ffbSeq <= 1 &&
+         c.ffbPushMode <= 3 && c.ffbOut <= 40 && c.ffbZeroY <= 4095 && c.ffbZeroX <= 4095
+#endif
+      ;
 }
 
 static inline bool configValid(const Config& c) {

@@ -16,6 +16,7 @@ let worstUs = 0;
 let lastStatus = -1;
 let manifest = { default: 'stable', channels: {} };
 let channel = (() => { try { return localStorage.getItem('flatshift.channel') === 'beta' ? 'beta' : 'stable'; } catch { return 'stable'; } })();
+let installFfb = (() => { try { return localStorage.getItem('flatshift.ffb') === '1'; } catch { return false; } })();
 
 // ---- lamps ----------------------------------------------------------------
 
@@ -96,9 +97,12 @@ function facts() {
   if (mode !== 'on' || !live) return;
   const chTag = isPrerelease(hello.ver) ? 'Beta pre-release' : 'Stable';
   const rows = [
-    ...fact('Board', `${hello.board}, firmware ${hello.ver} (${chTag}, protocol ${hello.proto})`),
+    ...fact('Board', `${hello.board}, firmware ${hello.ver} (${chTag}, protocol ${hello.proto}${hello.ffb ? ', Force Feedback' : ''})`),
     ...fact('Shift registers', !cfg.chips ? 'None' : cfg.known ? wiring() : 'Not found yet'),
   ];
+  if (hello.ffb) {
+    rows.push(...fact('Force Feedback', 'Active Dual-775 8:1 engine (AS5600 I²C0/I²C1 + BTS7960 20 kHz, SimHub serial ready)'));
+  }
   if (hello.ble && !(live.status & STATUS.USB)) {
     const ms = live.interval * 1.25;
     rows.push(...fact('Bluetooth', live.interval
@@ -189,7 +193,12 @@ function settings() {
       pinSelect('MISO', 'data'), pinSelect('SCK', 'clk'), pinSelect('CS', 'load'), apply,
       !!hello.canfind && h('button', { class: 'btn', text: 'Find them for me', onclick: () => send('find') })),
     h('div', { class: 'group row' }, ...defs.map((d) => settingWidget(d, cfg)).filter(Boolean)),
-    h('p', { class: 'note', text: 'Raise the bounce time only if one press sometimes counts twice. It never delays a press. Raise the tap time if a game misses fast clicks.' }),
+    !!hello.ffb && h('div', { class: 'group row' },
+      h('button', { class: 'btn primary', text: 'Zero FFB neutral', onclick: () => send('ffb zero') }),
+      h('button', { class: 'btn', text: 'Test FFB thonk', onclick: () => send('ffb test') })),
+    h('p', { class: 'note', text: hello.ffb
+      ? 'Center the shifter in Neutral and click Zero FFB neutral once after installing the AS5600 magnets. Keep Thermal Stall Cap at 35–40% for PLA builds.'
+      : 'Raise the bounce time only if one press sometimes counts twice. It never delays a press. Raise the tap time if a game misses fast clicks.' }),
     h('div', { class: 'group row' },
       !!hello.ble && twice('Forget paired PCs', 'Press again to forget them', () => send('forget')),
       twice('Factory reset', 'Press again to reset', () => send('defaults'))),
@@ -213,11 +222,28 @@ function updateChannelUI() {
   const sw = $('channel-switch');
   const stBtn = $('ch-stable');
   const btBtn = $('ch-beta');
+  const ffbWrap = $('ffb-wrap');
+  const ffbBox = $('ffb-toggle');
   const hasStable = !!manifest.channels.stable;
   const hasBeta = !!manifest.channels.beta;
+  const anyFfb = Object.values(manifest.channels).some((c) => c.files?.includes('flatshift-esp32s3-ffb.bin'));
   if (sw) sw.hidden = !(hasStable && hasBeta);
   if (hasStable && !hasBeta) channel = 'stable';
   else if (hasBeta && !hasStable) channel = 'beta';
+  const curHasFfb = !!manifest.channels[channel]?.files?.includes('flatshift-esp32s3-ffb.bin');
+  if (!anyFfb) installFfb = false;
+  else if (installFfb && !curHasFfb) {
+    if (manifest.channels.beta?.files?.includes('flatshift-esp32s3-ffb.bin')) channel = 'beta';
+    else installFfb = false;
+  }
+  if (ffbWrap) {
+    ffbWrap.hidden = !anyFfb;
+    ffbWrap.classList.toggle('active', installFfb);
+  }
+  if (ffbBox) {
+    ffbBox.checked = installFfb;
+    ffbBox.disabled = mode === 'connecting' || mode === 'installing';
+  }
   const stVer = manifest.channels.stable?.version;
   const btVer = manifest.channels.beta?.version;
   if (stBtn) {
@@ -235,11 +261,12 @@ function updateChannelUI() {
   }
   const info = activeChannelInfo();
   const label = channel === 'beta' ? `Beta${info.version ? ` (${info.version})` : ''}` : `Stable${info.version ? ` (${info.version})` : ''}`;
+  const ffbNote = installFfb ? ' with Active Force Feedback (ESP32-S3)' : '';
   const note = $('channel-note');
   if (note) {
     const relUrl = info.url || 'https://github.com/GameRiot6408/FlatShift/releases';
     note.replaceChildren(
-      `Downloads and the Install button currently target ${label} (`,
+      `Downloads and the Install button currently target ${label}${ffbNote} (`,
       h('a', { href: relUrl, text: 'release notes' }),
       ').',
       h('br'),
@@ -256,7 +283,25 @@ function updateChannelUI() {
 for (const btn of [$('ch-stable'), $('ch-beta')].filter(Boolean)) {
   btn.addEventListener('click', () => {
     channel = btn.dataset.channel;
+    if (installFfb && !manifest.channels[channel]?.files?.includes('flatshift-esp32s3-ffb.bin')) {
+      installFfb = false;
+      try { localStorage.setItem('flatshift.ffb', '0'); } catch { /* private mode */ }
+    }
     try { localStorage.setItem('flatshift.channel', channel); } catch { /* private mode */ }
+    updateChannelUI();
+  });
+}
+
+if ($('ffb-toggle')) {
+  $('ffb-toggle').addEventListener('change', (e) => {
+    installFfb = !!e.target.checked;
+    if (installFfb && !manifest.channels[channel]?.files?.includes('flatshift-esp32s3-ffb.bin')
+        && manifest.channels.beta?.files?.includes('flatshift-esp32s3-ffb.bin')) {
+      channel = 'beta';
+      try { localStorage.setItem('flatshift.channel', 'beta'); } catch { /* private mode */ }
+      toast('Switched to Beta (Active Force Feedback is in Beta).');
+    }
+    try { localStorage.setItem('flatshift.ffb', installFfb ? '1' : '0'); } catch { /* private mode */ }
     updateChannelUI();
   });
 }
@@ -301,7 +346,7 @@ function receive(line) {
     settings();
     controls.refresh(usable());
   } else if (what === 'err') toast(`The board said: ${board.message}`, 'bad');
-  else if (what === 'ok' && !['learn', 'control'].includes(board.message)) toast({ set: 'Saved.', find: 'Looking for the pins.', forget: 'Paired PCs forgotten. Remove FlatShift from your PC too, then pair again.', defaults: 'Back to factory settings.' }[board.message] ?? 'Done.', 'good');
+  else if (what === 'ok' && !['learn', 'control'].includes(board.message)) toast({ set: 'Saved.', ffb: 'Force Feedback updated.', find: 'Looking for the pins.', forget: 'Paired PCs forgotten. Remove FlatShift from your PC too, then pair again.', defaults: 'Back to factory settings.' }[board.message] ?? 'Done.', 'good');
 }
 
 async function open(port, quiet = false) {
@@ -377,11 +422,11 @@ $('install').addEventListener('click', async () => {
   let ok = false;
   try {
     const info = activeChannelInfo();
-    const chLabel = channel === 'beta' ? `Beta${info.version ? ` ${info.version}` : ''}` : `Stable${info.version ? ` ${info.version}` : ''}`;
+    const chLabel = (channel === 'beta' ? `Beta${info.version ? ` ${info.version}` : ''}` : `Stable${info.version ? ` ${info.version}` : ''}`) + (installFfb ? ' FFB' : '');
     const chip = await install(port, (text, done) => {
       say(done ? `${text}: ${Math.round(done * 100)} %` : text, 'Keep the cable plugged in.');
       $('progress').firstElementChild.style.transform = `scaleX(${done})`;
-    }, { basePath: info.path, label: chLabel });
+    }, { basePath: info.path, label: chLabel, ffb: installFfb });
     toast(`Installed ${chLabel} on the ${chip}.`, 'good');
     ok = true;
   } catch (e) {

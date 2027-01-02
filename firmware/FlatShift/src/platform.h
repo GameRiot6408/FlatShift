@@ -4,8 +4,15 @@
 
 #include <Arduino.h>
 
-#define FLATSHIFT_VERSION "0.11.0-beta.2"
+#define FLATSHIFT_VERSION "0.11.0-beta.3"
 #define FLATSHIFT_PROTOCOL 3
+#ifndef FLATSHIFT_FFB
+#define FLATSHIFT_FFB 0
+#endif
+
+#if FLATSHIFT_FFB && !defined(FLATSHIFT_HOST) && !CONFIG_IDF_TARGET_ESP32S3
+#error "Active Force Feedback (FLATSHIFT_FFB=1) requires an ESP32-S3 board."
+#endif
 
 #if defined(FLATSHIFT_HOST)
 #define FS_PLATFORM_HOST

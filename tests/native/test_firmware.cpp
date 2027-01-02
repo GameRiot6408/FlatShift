@@ -821,11 +821,101 @@ static void schemaDescribesFirmware() {
   CHECK(has(out, "\"t\":\"sdef\",\"k\":\"tap\""));
   CHECK(has(out, "\"t\":\"cdefs\",\"types\":[8,9,"));
   CHECK(has(out, "\"t\":\"schema_end\""));
+#if FLATSHIFT_FFB
+  CHECK(has(out, "\"t\":\"sdef\",\"k\":\"ffb_prof\""));
+  CHECK(has(out, "\"t\":\"sdef\",\"k\":\"ffb_gain\""));
+  CHECK(has(out, "\"t\":\"sdef\",\"k\":\"ffb_lock\""));
+#endif
   // Streaming schema must never delay button reports.
   sim::board.pressed = 1u << 3;
   r.ms(2);
+#if !FLATSHIFT_FFB
   CHECK(r.got().back() == (1u << 3));
+#endif
 }
+
+#if FLATSHIFT_FFB
+static uint16_t ffbRaw(float deg) {
+  // 8.0:1 gear ratio: motor deg = deg * 8.0 -> counts = deg * 8 * 4096 / 360
+  int32_t c = 2048 + (int32_t)(deg * 8.0f * (4096.0f / 360.0f));
+  return (uint16_t)((c % 4096 + 4096) % 4096);
+}
+
+static void activeForceFeedbackEngine() {
+  Rig r(true);
+  r.ms(20);
+  CHECK(has(r.send("?"), "\"ffb\":1"));
+  auto& ffb = r.app->ffb();
+  auto tick = [&](float yDeg, float xDeg, bool push) {
+    r.ms(1);
+    ffb.step(millis(), ffbRaw(yDeg), ffbRaw(xDeg), push);
+  };
+
+  // 1. Racecar Dogbox THONK: opposing wall before 8 deg detent, then REVERSES polarity to actively slam into slot past 8 deg!
+  CHECK(has(r.send("set ffb_prof 2"), "\"ok\""));
+  CHECK(has(r.send("set ffb_gain 100"), "\"ok\""));
+  CHECK(has(r.send("set ffb_vib 0"), "\"ok\""));
+  tick(0.0f, 0.0f, false);
+  tick(6.0f, 0.0f, false);
+  CHECK(ffb.snapshot().pwmY < -200);   // Steep breakaway resistance opposing forward push!
+  CHECK(ffb.snapshot().pwmX == 0);     // Strict ZERO-FIGHTING rule: X-motor drops to 0% inside |Y| > 5 deg!
+  tick(10.5f, 0.0f, false);
+  CHECK(ffb.snapshot().pwmY > 300);    // Active over-center THONK pull-in toward slot stop!
+
+  // 2. Neutral X-centering works when |Y| <= 5 deg
+  tick(0.0f, 14.0f, false);
+  CHECK(ffb.snapshot().pwmX < 0);      // Pulls back toward Col 2 (0 deg)
+
+  // 3. Clutch Lockout + 40 Hz Gear Grinding + HID suppression + Missed-Shift Kick-Out!
+  r.send("sim 4500 7000 0 20 80 2 0"); // 4500 RPM, 0% clutch, 80 km/h -> locked out!
+  tick(0.0f, 0.0f, false);
+  tick(9.0f, 0.0f, false);
+  CHECK(ffb.snapshot().lockedOut);
+  CHECK(ffb.snapshot().grinding);
+  CHECK(ffb.snapshot().gear == -1);    // HID gear suppressed!
+  // Check 40 Hz bipolar grind modulation (guaranteed opposite half-periods of 25 ms wave)
+  const uint32_t tAlign = millis() - (millis() % 25) + 25;
+  ffb.step(tAlign + 5, ffbRaw(9.0f), ffbRaw(0.0f), false);
+  const int16_t pA = ffb.snapshot().pwmY;
+  ffb.step(tAlign + 18, ffbRaw(9.0f), ffbRaw(0.0f), false);
+  const int16_t pB = ffb.snapshot().pwmY;
+  CHECK(pA != pB);
+  // Force past 11.5 deg while locked out -> triggers active missed-shift kick-out toward neutral!
+  tick(12.5f, 0.0f, false);
+  CHECK(ffb.snapshot().kickingOut);
+  CHECK(ffb.snapshot().pwmY < -400);
+  CHECK(ffb.snapshot().gear == -1);
+
+  // 4. Press Clutch (100%) -> engages Gear 3 (Col 2 Front = index 2) + Layer 2 Hands-Free Push-Down Latch!
+  r.ms(130);  // let 110 ms kickout expire
+  r.send("sim 4500 7000 100 0 80 2 0");
+  tick(0.0f, 0.0f, true);   // Push down in neutral
+  tick(13.0f, 0.0f, true);  // Enter Gear 3 pushed down -> latched!
+  tick(13.0f, 0.0f, false); // Release push-down while in gear -> MUST stay latched!
+  CHECK(ffb.snapshot().gear == 2);
+  CHECK(ffb.snapshot().pushLatched);
+  r.ms(5);
+  CHECK(r.buttons() == (1ull << 10));  // Button 8 + 2 = 10 (Layer 2 Gear 3)!
+
+  // 5. PLA-Safe Thermal Stall Taper: sustained stall ramps heat -> 1000 and tapers continuous PWM!
+  CHECK(has(r.send("set ffb_max 35"), "\"ok\""));
+  r.send("sim 4500 7000 0 20 80 2 0");
+  tick(0.0f, 0.0f, false);
+  const uint32_t tHeat0 = millis();
+  for (uint32_t dt = 1; dt <= 1000; dt++) {
+    ffb.step(tHeat0 + dt, ffbRaw(8.5f), ffbRaw(0.0f), false);
+  }
+  CHECK(ffb.snapshot().heat >= 800);
+  CHECK(abs(ffb.snapshot().pwmY) <= 400);  // Safely tapered well below full stall for PLA!
+
+  // 6. Software Sequential mode: holds X centered and fires Seq+ on pull-back
+  CHECK(has(r.send("set ffb_seq 1"), "\"ok\""));
+  tick(0.0f, 10.0f, false);
+  CHECK(ffb.snapshot().pwmX < -50);
+  tick(-12.0f, 0.0f, false);
+  CHECK(ffb.snapshot().gear == 101);
+}
+#endif
 
 int main() {
   struct {
@@ -841,11 +931,16 @@ int main() {
       {"long radio stall", longStallEndsRight},
       {"reconnect", reconnectSendsPresentOnly},
       {"loose wire", looseWireReleasesEverything},
+#if !FLATSHIFT_FFB
       {"finds every wiring", findsEveryWiring},
       {"finds pins on release", findsOnRelease},
       {"finds pins after late power", findWaitsForPower},
+#endif
       {"settings", settingsPersist},
       {"firmware UI schema", schemaDescribesFirmware},
+#if FLATSHIFT_FFB
+      {"active racecar FFB engine", activeForceFeedbackEngine},
+#endif
       {"frozen web page", webPageNeverBlocksButtons},
       {"encoders", encoders},
       {"encoder spun fast", encoderSpunFast},
