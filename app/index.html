@@ -16,6 +16,10 @@
 <header>
   <a class="brand" href="https://github.com/GameRiot6408/FlatShift"><img src="icons/icon.svg" alt="" width="32" height="32"><span>FlatShift</span></a>
   <div class="row">
+    <div class="channel" role="group" aria-label="Firmware release channel">
+      <button type="button" class="seg active" id="ch-stable" data-channel="stable" aria-pressed="true" title="Latest stable release">Stable</button>
+      <button type="button" class="seg" id="ch-beta" data-channel="beta" aria-pressed="false" title="Pre-release beta (shifters &amp; new features)">Beta</button>
+    </div>
     <button class="btn" id="install">Install firmware</button>
     <button class="btn primary" id="connect">Connect</button>
   </div>
@@ -37,9 +41,10 @@
   <section id="other">
     <h2>Other boards</h2>
     <p>The Install button above is for ESP32 boards. It recognises the C3, C6, S2, S3 and original ESP32 by itself.</p>
+    <p class="note" id="channel-note"></p>
     <ul>
       <li>Raspberry Pi Pico: hold BOOTSEL while plugging it in, then drag <a data-file="flatshift-rp2040.uf2">flatshift-rp2040.uf2</a> onto the drive that appears. For a Pico 2 use <a data-file="flatshift-rp2350.uf2">flatshift-rp2350.uf2</a>.</li>
-      <li>Pro Micro and Leonardo: upload from Arduino IDE, as described in <a href="https://github.com/GameRiot6408/FlatShift#install">the install guide</a>.</li>
+      <li>Pro Micro and Leonardo: download <a data-file="flatshift-atmega32u4-16mhz.hex">flatshift-atmega32u4-16mhz.hex</a> (5 V) or <a data-file="flatshift-atmega32u4-8mhz.hex">flatshift-atmega32u4-8mhz.hex</a> (3.3 V), or upload from Arduino IDE as described in <a href="https://github.com/GameRiot6408/FlatShift#install">the install guide</a>.</li>
     </ul>
   </section>
 </main>

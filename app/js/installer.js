@@ -25,9 +25,27 @@ export function segments(image) {
   ];
 }
 
-export async function install(port, say) {
+export function normalizeManifest(raw) {
+  if (raw?.channels) {
+    const ch = {};
+    for (const k of ['stable', 'beta']) {
+      if (raw.channels[k]?.files?.length) ch[k] = raw.channels[k];
+    }
+    const def = ch[raw.default] ? raw.default : ch.stable ? 'stable' : ch.beta ? 'beta' : 'stable';
+    return { default: def, channels: ch };
+  }
+  const files = Array.isArray(raw?.files) ? raw.files : [];
+  return {
+    default: 'stable',
+    channels: files.length ? { stable: { version: '', path: 'firmware', files } } : {},
+  };
+}
+
+export async function install(port, say, opts = {}) {
   const { ESPLoader, Transport } = await import('../vendor/esptool.js');
   const transport = new Transport(port, false);
+  const basePath = opts.basePath || 'firmware';
+  const label = opts.label ? ` ${opts.label}` : '';
   try {
     say('Looking at your board', 0);
     const loader = new ESPLoader({ transport, baudrate: 460800, terminal: { clean() {}, writeLine() {}, write() {} } });
@@ -38,7 +56,7 @@ export async function install(port, say) {
     }
     const file = fileFor(loader.chip.CHIP_NAME);
     if (!file) throw new Error(`There is no build for the ${loader.chip.CHIP_NAME} yet.`);
-    const res = await fetch(`firmware/${file}`);
+    const res = await fetch(`${basePath}/${file}`);
     if (!res.ok) throw new Error('The firmware file is not on this site yet. Get it from the GitHub releases page.');
     const parts = segments(new Uint8Array(await res.arrayBuffer()));
     const total = parts.reduce((sum, p) => sum + p.data.length, 0);
@@ -51,7 +69,7 @@ export async function install(port, say) {
       compress: true,
       reportProgress(index, written, size) {
         const before = parts.slice(0, index).reduce((sum, p) => sum + p.data.length, 0);
-        say(`Writing to the ${loader.chip.CHIP_NAME}`, (before + (written / size) * parts[index].data.length) / total);
+        say(`Writing${label} to the ${loader.chip.CHIP_NAME}`, (before + (written / size) * parts[index].data.length) / total);
       },
     });
     await loader.after('hard_reset');

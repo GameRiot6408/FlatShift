@@ -13,7 +13,11 @@ const REASONS = {
 export const reasonText = (code) => REASONS[code] ?? `Bluetooth code 0x${code.toString(16)}`;
 
 const BUTTON_MASK = (1n << 60n) - 1n;
+export const MIN_PROTOCOL = 2;
 export const PROTOCOL = 3;
+export const supportedProtocol = (proto) => proto >= MIN_PROTOCOL && proto <= PROTOCOL;
+export const supportsShifter = (hello) => (hello?.proto ?? 0) >= 3;
+export const isPrerelease = (ver) => typeof ver === 'string' && ver.includes('-');
 
 export class Board {
   constructor() { this.reset(); }

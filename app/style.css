@@ -36,6 +36,12 @@ section { margin-bottom: 40px; }
 .btn:disabled { opacity: 0.45; cursor: default; }
 .btn.primary { background: var(--ink); border-color: var(--ink); color: var(--dash); }
 .btn.danger { border-color: var(--bad); color: var(--bad); }
+.channel { display: inline-flex; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px; gap: 3px; }
+.seg { font: 600 13px/1 'Saira', system-ui, sans-serif; color: var(--muted); background: transparent; border: 0; border-radius: 4px; padding: 8px 11px; cursor: pointer; white-space: nowrap; }
+.seg:hover:not(:disabled) { color: var(--ink); }
+.seg:disabled { opacity: 0.45; cursor: default; }
+.seg.active { background: var(--off); color: var(--ink); }
+.seg.active.beta { background: var(--band-3); color: #0b0c0e; }
 .row { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 14px; }
 
 /* The lamps: every button the board can see, lit while pressed. */

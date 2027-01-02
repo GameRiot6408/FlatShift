@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { Board, PROTOCOL, STATUS, reasonText } from './board.js';
+import { Board, STATUS, isPrerelease, reasonText, supportedProtocol } from './board.js';
 import { usedButtons } from './controls.js';
 import { createControls } from './controls-view.js';
-import { install } from './installer.js';
+import { install, normalizeManifest } from './installer.js';
 import { SerialLink } from './link.js';
 import { h, setText, toast } from './util.js';
 
@@ -14,6 +14,8 @@ let auto = true;
 let lastFrames = 0;
 let worstUs = 0;
 let lastStatus = -1;
+let manifest = { default: 'stable', channels: {} };
+let channel = (() => { try { return localStorage.getItem('flatshift.channel') === 'beta' ? 'beta' : 'stable'; } catch { return 'stable'; } })();
 
 // ---- lamps ----------------------------------------------------------------
 
@@ -68,7 +70,7 @@ function describe() {
     return say('Every button, the moment you press it', 'Plug the wheel in with a USB data cable. New board: press Install firmware. Already installed: press Connect.');
   }
   const { live, hello } = board;
-  if (hello.proto !== PROTOCOL) return say('This wheel has different firmware', 'Press Install firmware to bring it up to date. Then remove FlatShift from your PC’s Bluetooth list and pair it again.');
+  if (!supportedProtocol(hello.proto)) return say('This wheel has different firmware', 'Press Install firmware to bring it up to date. Then remove FlatShift from your PC’s Bluetooth list and pair it again.');
   if (!live) return;
   if (live.status & STATUS.FINDING) {
     if (!live.dataPins) return say('No shift registers found yet', 'Check that the button board has power and that MISO is connected. This keeps looking by itself. If you have none, set 74HC165 chips to None below.');
@@ -92,8 +94,9 @@ function facts() {
   const { live, hello, cfg } = board;
   $('facts').hidden = !(mode === 'on' && live);
   if (mode !== 'on' || !live) return;
+  const chTag = isPrerelease(hello.ver) ? 'Beta pre-release' : 'Stable';
   const rows = [
-    ...fact('Board', `${hello.board}, firmware ${hello.ver}`),
+    ...fact('Board', `${hello.board}, firmware ${hello.ver} (${chTag}, protocol ${hello.proto})`),
     ...fact('Shift registers', !cfg.chips ? 'None' : cfg.known ? wiring() : 'Not found yet'),
   ];
   if (hello.ble && !(live.status & STATUS.USB)) {
@@ -169,13 +172,60 @@ function settings() {
 const send = (line) => link?.write(line);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const usable = () => mode === 'on' && board.ready && board.hello.proto === PROTOCOL;
+const usable = () => mode === 'on' && board.ready && supportedProtocol(board.hello.proto);
 const controls = createControls($('controls'), board, (line) => send(line));
+
+function activeChannelInfo() {
+  const ch = manifest.channels[channel] ?? manifest.channels[manifest.default] ?? Object.values(manifest.channels)[0];
+  return ch ?? { version: '', path: 'firmware', files: [] };
+}
+
+function updateChannelUI() {
+  const stBtn = $('ch-stable');
+  const btBtn = $('ch-beta');
+  const hasStable = !!manifest.channels.stable;
+  const hasBeta = !!manifest.channels.beta;
+  if (hasStable && !hasBeta) channel = 'stable';
+  else if (hasBeta && !hasStable) channel = 'beta';
+  const stVer = manifest.channels.stable?.version;
+  const btVer = manifest.channels.beta?.version;
+  if (stBtn) {
+    setText(stBtn, stVer ? `Stable ${stVer}` : 'Stable');
+    stBtn.classList.toggle('active', channel === 'stable');
+    stBtn.setAttribute('aria-pressed', String(channel === 'stable'));
+    stBtn.disabled = mode === 'connecting' || mode === 'installing' || (!hasStable && hasBeta);
+  }
+  if (btBtn) {
+    setText(btBtn, btVer ? `Beta ${btVer}` : 'Beta');
+    btBtn.classList.toggle('active', channel === 'beta');
+    btBtn.classList.toggle('beta', channel === 'beta');
+    btBtn.setAttribute('aria-pressed', String(channel === 'beta'));
+    btBtn.disabled = mode === 'connecting' || mode === 'installing' || (!hasBeta && hasStable);
+  }
+  const info = activeChannelInfo();
+  const label = channel === 'beta' ? `Beta${info.version ? ` (${info.version})` : ''}` : `Stable${info.version ? ` (${info.version})` : ''}`;
+  const note = $('channel-note');
+  if (note) setText(note, `Downloads and the Install button currently target ${label}. Connecting auto-detects whichever firmware is already on your board.`);
+  for (const a of document.querySelectorAll('a[data-file]')) {
+    a.href = info.files.includes(a.dataset.file)
+      ? `${info.path}/${a.dataset.file}`
+      : 'https://github.com/GameRiot6408/FlatShift/releases';
+  }
+}
+
+for (const btn of [$('ch-stable'), $('ch-beta')].filter(Boolean)) {
+  btn.addEventListener('click', () => {
+    channel = btn.dataset.channel;
+    try { localStorage.setItem('flatshift.channel', channel); } catch { /* private mode */ }
+    updateChannelUI();
+  });
+}
 
 function refresh() {
   setText($('connect'), mode === 'on' ? 'Disconnect' : 'Connect');
   $('connect').disabled = mode === 'connecting' || mode === 'installing';
   $('install').disabled = mode === 'connecting' || mode === 'installing';
+  updateChannelUI();
   drawLamps();
   if (mode !== 'on') light(0n);
   describe();
@@ -278,11 +328,13 @@ $('install').addEventListener('click', async () => {
   $('progress').hidden = false;
   let ok = false;
   try {
+    const info = activeChannelInfo();
+    const chLabel = channel === 'beta' ? `Beta${info.version ? ` ${info.version}` : ''}` : `Stable${info.version ? ` ${info.version}` : ''}`;
     const chip = await install(port, (text, done) => {
       say(done ? `${text}: ${Math.round(done * 100)} %` : text, 'Keep the cable plugged in.');
       $('progress').firstElementChild.style.transform = `scaleX(${done})`;
-    });
-    toast(`Installed on the ${chip}.`, 'good');
+    }, { basePath: info.path, label: chLabel });
+    toast(`Installed ${chLabel} on the ${chip}.`, 'good');
     ok = true;
   } catch (e) {
     toast(e.message || 'Installing failed. Try again.', 'bad');
@@ -328,10 +380,9 @@ function frame() {
   requestAnimationFrame(frame);
 }
 
-fetch('firmware/manifest.json').then((r) => (r.ok ? r.json() : { files: [] })).catch(() => ({ files: [] })).then(({ files }) => {
-  for (const a of document.querySelectorAll('a[data-file]')) {
-    a.href = files.includes(a.dataset.file) ? `firmware/${a.dataset.file}` : 'https://github.com/GameRiot6408/FlatShift/releases';
-  }
+fetch('firmware/manifest.json').then((r) => (r.ok ? r.json() : { files: [] })).catch(() => ({ files: [] })).then((raw) => {
+  manifest = normalizeManifest(raw);
+  updateChannelUI();
 });
 
 refresh();

@@ -260,7 +260,7 @@ const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 // stop, and `result` holds the controls.
 export const KINDS = [
   {
-    id: 'shifter_xy', name: 'H / Sequential shifter (2 analog sensors)',
+    id: 'shifter_xy', minProto: 3, name: 'H / Sequential shifter (2 analog sensors)',
     about: 'Two Hall sensors or pots (4+R to 12+R), optional push-down & sequential',
     ask: 'Start in Neutral (stick up, H-mode). Push into a front gear, pull into a rear gear, then return to Neutral.',
     learner() {
@@ -326,7 +326,7 @@ export const KINDS = [
     },
   },
   {
-    id: 'shifter_btn', name: 'H / Sequential shifter (switches / Hall per gear)',
+    id: 'shifter_btn', minProto: 3, name: 'H / Sequential shifter (switches / Hall per gear)',
     about: 'Microswitches, A3144 Hall sensors or shift-register inputs, optional push-down & sequential',
     ask: 'Shift into each gear in order (1 → 2 → 3 → … → R), returning to Neutral between gears, then press Done.',
     learner() {
@@ -502,6 +502,8 @@ export const KINDS = [
     learner: () => single(TYPE.BUTTON, isPin),
   },
 ];
+
+export const kindsFor = (proto = 3) => KINDS.filter((k) => (k.minProto ?? 2) <= proto);
 
 function single(type, allowed) {
   return {

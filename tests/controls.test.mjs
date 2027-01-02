@@ -4,8 +4,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DIGITAL_MOD, KINDS, SHIFT_FLAGS, SHIFT_PUSH, TYPE, UNUSED,
-  applyShifterModifier, freeButtons, learnModifier, outputs, place, plainButtons, readingOffset, shifterLabels, wires,
+  applyShifterModifier, freeButtons, kindsFor, learnModifier, outputs, place, plainButtons, readingOffset, shifterLabels, wires,
 } from '../app/js/controls.js';
+import { isPrerelease, supportedProtocol, supportsShifter } from '../app/js/board.js';
+import { normalizeManifest } from '../app/js/installer.js';
 
 const learner = (id) => { const k = KINDS.find((x) => x.id === id); return Object.assign(k.learner(), { ask0: k.ask }); };
 const frame = (on = [], touched = [], levels = {}) => ({
@@ -209,4 +211,36 @@ test('shifter_xy: learns compact 1-magnet coaxial edge-rocking Hall sensors', ()
   assert.ok(mp.done);
   assert.equal(mp.mod.wire, 131);
   assert.equal(mp.mod.analog, true);
+});
+
+test('auto-detect protocol & dual-channel manifest', () => {
+  assert.equal(supportedProtocol(1), false);
+  assert.equal(supportedProtocol(2), true);
+  assert.equal(supportedProtocol(3), true);
+  assert.equal(supportedProtocol(4), false);
+  assert.equal(supportsShifter({ proto: 2 }), false);
+  assert.equal(supportsShifter({ proto: 3 }), true);
+  assert.equal(isPrerelease('0.10.0'), false);
+  assert.equal(isPrerelease('0.11.0-beta.1'), true);
+
+  // Protocol 2 (Stable v0.10) hides shifter kinds; Protocol 3 (Beta v0.11) shows them
+  assert.equal(kindsFor(2).some((k) => k.id === 'shifter_xy'), false);
+  assert.equal(kindsFor(2).some((k) => k.id === 'shifter_btn'), false);
+  assert.equal(kindsFor(3).some((k) => k.id === 'shifter_xy'), true);
+  assert.equal(kindsFor(3).some((k) => k.id === 'shifter_btn'), true);
+
+  // Dual-channel manifest & legacy manifest fallback
+  const dual = normalizeManifest({
+    default: 'stable',
+    channels: {
+      stable: { version: 'v0.10.0', path: 'firmware/stable', files: ['flatshift-esp32c3.bin'] },
+      beta: { version: 'v0.11.0-beta.1', path: 'firmware/beta', files: ['flatshift-esp32c3.bin'] },
+    },
+  });
+  assert.equal(dual.default, 'stable');
+  assert.equal(dual.channels.stable.version, 'v0.10.0');
+  assert.equal(dual.channels.beta.path, 'firmware/beta');
+
+  const legacy = normalizeManifest({ files: [] });
+  assert.deepEqual(legacy.channels, {});
 });

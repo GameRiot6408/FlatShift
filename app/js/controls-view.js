@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The list of controls, live shifter gate visualizer, and adding one by moving it.
 import {
-  AXIS_NAMES, BUTTONS, KINDS, SHIFT_FLAGS, SHIFT_PUSH, TYPE, UNUSED,
-  applyShifterModifier, command, freeButtons, isPin, isShifter, learnModifier,
+  AXIS_NAMES, BUTTONS, SHIFT_FLAGS, SHIFT_PUSH, TYPE, UNUSED,
+  applyShifterModifier, command, freeButtons, isPin, isShifter, kindsFor, learnModifier,
   outputs, pinOf, place, readingOffset, shifterCols, shifterGears, shifterHButtons,
   shifterHasSeq, shifterLabels, shifterModeAnalog, shifterModeWire, shifterPushAnalog,
   shifterPushMode, shifterPushWire, snapshot, wires,
 } from './controls.js';
-import { STATUS } from './board.js';
+import { STATUS, supportsShifter } from './board.js';
 import { h, setText, toast } from './util.js';
 
 const NAMES = {
@@ -321,10 +321,11 @@ export function createControls(root, board, send) {
   let doneButton = null;
 
   function draw() {
-    const { live } = board;
+    const { live, hello } = board;
+    const hasShifter = supportsShifter(hello);
     const waiting = !!(live && live.status & (STATUS.FINDING | STATUS.FAULT));
     const parts = [
-      h('h2', { text: 'Encoders, switches, pots, joysticks and shifters' }),
+      h('h2', { text: hasShifter ? 'Encoders, switches, pots, joysticks and shifters' : 'Encoders, switches, pots and joysticks' }),
       h('p', { text: 'Buttons on the shift registers work without any setup. Add anything else here: pick what it is, move it, and FlatShift finds its wires.' }),
     ];
     rows = [];
@@ -338,13 +339,18 @@ export function createControls(root, board, send) {
         analogKind && h('p', { class: 'note', text: `This needs analog pin(s). Free ones: ${freeAnalog().join(', ') || 'none left'}.` }),
         h('div', { class: 'row' }, doneButton, h('button', { class: 'btn', text: 'Cancel', onclick: () => { stop(); draw(); } }))));
     } else if (choosing) {
-      parts.push(h('div', { class: 'kinds' }, KINDS.map((k) => h('button', { class: 'kind', onclick: () => begin(k) }, h('b', { text: k.name }), h('span', { text: k.about })))),
+      const available = kindsFor(hello?.proto ?? 2);
+      parts.push(h('div', { class: 'kinds' }, available.map((k) => h('button', { class: 'kind', onclick: () => begin(k) }, h('b', { text: k.name }), h('span', { text: k.about })))),
+        !hasShifter && h('p', { class: 'note', text: 'Want H-pattern / Sequential shifter support? Switch the header toggle to Beta and install the pre-release firmware.' }),
         h('button', { class: 'btn', text: 'Cancel', onclick: () => { choosing = false; draw(); } }));
     } else {
       rows = list().map(row);
       if (rows.length) parts.push(h('ul', { class: 'control-list' }, rows.map((r) => r.el)));
       parts.push(waiting ? h('p', { class: 'note', text: 'First let FlatShift find the shift registers, or set 74HC165 chips to None below.' })
         : h('button', { class: 'btn primary', text: 'Add a control', onclick: () => { choosing = true; draw(); } }));
+      if (!hasShifter && !waiting) {
+        parts.push(h('p', { class: 'note', text: `Using Stable firmware (${hello.ver}). Switch the install toggle above to Beta for H / Sequential shifter support.` }));
+      }
     }
     root.replaceChildren(...parts.filter(Boolean));
   }
