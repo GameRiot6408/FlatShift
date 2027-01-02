@@ -2,15 +2,44 @@
 // The kinds of control, how they are learned by moving them, and which buttons
 // they get. No page code here: tests/controls.test.mjs runs this in Node.
 
-export const TYPE = { BUTTON: 1, TOGGLE: 2, ENCODER: 3, SWITCH: 4, LADDER: 5, AXIS: 6, HAT: 7 };
+export const TYPE = {
+  BUTTON: 1, TOGGLE: 2, ENCODER: 3, SWITCH: 4, LADDER: 5, AXIS: 6, HAT: 7,
+  SHIFTER_XY: 8, SHIFTER_BTN: 9,
+};
 export const AXIS_NAMES = ['X', 'Y', 'Z', 'Rx', 'Ry', 'Rz', 'Slider', 'Dial'];
 export const BUTTONS = 60;
+export const UNUSED = 254;
+export const DIGITAL_MOD = 4096;
+export const SHIFT_PUSH = { OFF: 0, REV: 1, DOUBLE: 2, LATCH: 3 };
+export const SHIFT_FLAGS = { SWAP: 0x20, TAP: 0x40, SOFT: 0x80 };
 const PIN = 128;
 
-export const isPin = (src) => src >= PIN;
+export const isPin = (src) => src >= PIN && src < UNUSED;
 export const pinOf = (src) => src - PIN;
 export const analog = (c) => c.type === TYPE.AXIS || c.type === TYPE.LADDER;
-export const wires = (c) => (analog(c) ? c.src.slice(0, 1) : c.src);
+export const isShifter = (c) => c.type === TYPE.SHIFTER_XY || c.type === TYPE.SHIFTER_BTN;
+
+export const shifterCols = (c) => c.option & 7;
+export const shifterPushMode = (c) => (c.option >> 3) & 3;
+export const shifterGears = (c) => (c.type === TYPE.SHIFTER_XY ? shifterCols(c) * 2
+  : c.type === TYPE.SHIFTER_BTN ? Math.max(0, c.src.length - 2) : 0);
+export const shifterPushWire = (c) => (c.type === TYPE.SHIFTER_XY ? c.src[2] : c.type === TYPE.SHIFTER_BTN ? c.src[0] : UNUSED);
+export const shifterModeWire = (c) => (c.type === TYPE.SHIFTER_XY ? c.src[3] : c.type === TYPE.SHIFTER_BTN ? c.src[1] : UNUSED);
+export const shifterPushAnalog = (c) => shifterPushWire(c) !== UNUSED && (c.type === TYPE.SHIFTER_XY ? c.src[10] < UNUSED : c.mid <= 4095);
+export const shifterModeAnalog = (c) => shifterModeWire(c) !== UNUSED && (c.type === TYPE.SHIFTER_XY ? c.src[11] < UNUSED : c.hi <= 4095);
+export const shifterHasSeq = (c) => isShifter(c) && (shifterModeWire(c) !== UNUSED || !!(c.option & SHIFT_FLAGS.SOFT));
+export const shifterHButtons = (c) => {
+  const g = shifterGears(c);
+  const pm = shifterPushMode(c);
+  return pm === SHIFT_PUSH.OFF ? g : pm === SHIFT_PUSH.REV ? g + 1 : g * 2;
+};
+
+export const wires = (c) => {
+  if (analog(c)) return c.src.slice(0, 1);
+  if (c.type === TYPE.SHIFTER_XY) return c.src.slice(0, 4).filter((s) => s !== UNUSED);
+  if (c.type === TYPE.SHIFTER_BTN) return c.src.filter((s) => s !== UNUSED);
+  return c.src;
+};
 export const positions = (c) => (c.type === TYPE.LADDER ? c.src.length - 1 : c.src.length);
 
 export function outputs(c) {
@@ -20,8 +49,43 @@ export function outputs(c) {
     case TYPE.ENCODER: return 2;
     case TYPE.SWITCH:
     case TYPE.LADDER: return c.option === 1 ? 2 : positions(c);
+    case TYPE.SHIFTER_XY:
+    case TYPE.SHIFTER_BTN: {
+      let n = shifterHButtons(c);
+      if (shifterHasSeq(c)) n += shifterPushMode(c) >= SHIFT_PUSH.DOUBLE ? 4 : 2;
+      return n;
+    }
     default: return 0;
   }
+}
+
+// Offset of slot `targetSlot`'s raw reading(s) in the board's `a` status line.
+export function readingOffset(controls, targetSlot) {
+  let off = 0;
+  for (let i = 0; i < targetSlot; i++) {
+    const c = controls[i];
+    if (!c) continue;
+    if (analog(c)) off += 1;
+    else if (c.type === TYPE.SHIFTER_XY) off += 2;
+  }
+  return off;
+}
+
+// Human-friendly labels for each output offset of a shifter.
+export function shifterLabels(c) {
+  const g = shifterGears(c);
+  const pm = shifterPushMode(c);
+  const base = Array.from({ length: g }, (_, i) => (i === g - 1 && g >= 4 && pm !== SHIFT_PUSH.REV ? 'R' : String(i + 1)));
+  const out = [...base];
+  if (pm === SHIFT_PUSH.REV) out.push('R');
+  else if (pm >= SHIFT_PUSH.DOUBLE) {
+    for (let i = 0; i < g; i++) out.push(i === g - 1 && g >= 4 ? 'R2' : String(g + i));
+  }
+  if (shifterHasSeq(c)) {
+    out.push('Seq −', 'Seq +');
+    if (pm >= SHIFT_PUSH.DOUBLE) out.push('PD Seq −', 'PD Seq +');
+  }
+  return out;
 }
 
 // Shift register inputs that are still plain buttons, as 0-based numbers.
@@ -40,7 +104,7 @@ export function usedButtons(chips, controls) {
 // it. Returns -1 when there is no room.
 export function freeButtons(count, chips, controls, control) {
   const others = controls.filter((c) => c && c.i !== control.i);
-  const taken = usedButtons(chips, [...others, { ...control, type: TYPE.HAT }]);
+  const taken = usedButtons(chips, [...others, { ...control, type: TYPE.HAT, src: wires(control) }]);
   for (let at = 0; at + count <= BUTTONS; at++) {
     let k = 0;
     while (k < count && !taken.has(at + k)) k++;
@@ -89,7 +153,7 @@ class Analog {
       p.min = Math.min(p.min, v);
       p.max = Math.max(p.max, v);
       p.now = v;
-      // A switch only ever shows the two ends. A pot stops in between.
+      // A switch only ever shows the two ends. A pot or Hall sensor stops in between.
       if (v > 400 && v < 3700) p.between++;
       p.recent.push(v);
       if (p.recent.length > 10) p.recent.shift();
@@ -117,12 +181,179 @@ class Order {
   }
 }
 
+// Learns a single modifier wire (Push-Down or Sequential Mode) — auto-detects
+// digital switch / A3144 / 74HC165 OR analog SS49E Hall sensor (either pole!).
+export function learnModifier(label) {
+  const pins = new Analog();
+  const baseRest = new Map();
+  return {
+    ask: `Activate the ${label} switch or Hall sensor once (press down / flip mode).`,
+    found: '',
+    done: false,
+    enough: false,
+    mod: null, // { wire, analog, rest }
+    see(now) {
+      pins.see(now.levels);
+      for (const [src, v] of now.levels) {
+        const p = pins.pins.get(src);
+        if (!baseRest.has(src) && p && p.recent.length >= 4) baseRest.set(src, Analog.mean(p));
+      }
+      // 1. Check for digital switch / A3144 / 74HC165 trigger first (excludes analog-hovering pins).
+      const dig = [...now.touched].find((s) => {
+        const p = pins.pins.get(s);
+        return !p || p.between < 3;
+      });
+      if (dig !== undefined) {
+        this.mod = { wire: dig, analog: false, rest: DIGITAL_MOD };
+        this.found = 'Detected digital switch / Hall switch.';
+        this.done = true;
+        return;
+      }
+      // 2. Check for analog SS49E Hall sensor excursion (>= 340 counts away from rest).
+      for (const [src, rest] of baseRest) {
+        const p = pins.pins.get(src);
+        if (!p || p.between < 3) continue;
+        if (Math.abs(p.now - rest) >= 340) {
+          this.mod = { wire: src, analog: true, rest };
+          this.found = 'Detected linear Hall sensor (SS49E).';
+          this.done = true;
+          return;
+        }
+      }
+    },
+  };
+}
+
+// Applies a learned modifier `{ wire, analog, rest }` to a shifter control object (returns new copy).
+export function applyShifterModifier(c, which, mod) {
+  const src = c.src.slice();
+  const next = { ...c, src };
+  const wire = mod ? mod.wire : UNUSED;
+  if (c.type === TYPE.SHIFTER_XY) {
+    if (which === 'push') {
+      src[2] = wire;
+      src[10] = mod?.analog ? Math.min(253, Math.floor(mod.rest / 16)) : UNUSED;
+      if (mod && shifterPushMode(c) === SHIFT_PUSH.OFF) next.option = (c.option & ~0x18) | (SHIFT_PUSH.LATCH << 3);
+      if (!mod) next.option = c.option & ~0x18;
+    } else {
+      src[3] = wire;
+      src[11] = mod?.analog ? Math.min(253, Math.floor(mod.rest / 16)) : UNUSED;
+    }
+  } else if (c.type === TYPE.SHIFTER_BTN) {
+    if (which === 'push') {
+      src[0] = wire;
+      next.mid = mod?.analog ? mod.rest : DIGITAL_MOD;
+      if (mod && shifterPushMode(c) === SHIFT_PUSH.OFF) next.option = (c.option & ~0x18) | (SHIFT_PUSH.LATCH << 3);
+      if (!mod) next.option = c.option & ~0x18;
+    } else {
+      src[1] = wire;
+      next.hi = mod?.analog ? mod.rest : DIGITAL_MOD;
+    }
+  }
+  return next;
+}
+
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // Each kind: name, what to do, and a learner. A learner's see() is given every
 // snapshot. It sets `done` when it is sure, or `enough` when the person may
 // stop, and `result` holds the controls.
 export const KINDS = [
+  {
+    id: 'shifter_xy', name: 'H / Sequential shifter (2 analog sensors)',
+    about: 'Two Hall sensors or pots (4+R to 12+R), optional push-down & sequential',
+    ask: 'Start in Neutral (stick up, H-mode). Push into a front gear, pull into a rear gear, then return to Neutral.',
+    learner() {
+      const pins = new Analog();
+      let yAxis = null; // { src, lo, mid, hi }
+      let yFirstSide = 0; // +1 if first excursion went above mid, -1 if below
+      const stops = new Map(); // src -> [mean values in visit order]
+      return {
+        see(now) {
+          pins.see(now.levels);
+          if (!yAxis) {
+            const p = pins.moving(850);
+            if (!p) return;
+            // Remember which side was visited first (front gear!)
+            if (!yFirstSide) {
+              if (p.max - p.first > 350) yFirstSide = +1;
+              else if (p.first - p.min > 350) yFirstSide = -1;
+            }
+            const reachedBoth = p.max - p.first > 350 && p.first - p.min > 350;
+            if (!reachedBoth || !Analog.still(p) || Math.abs(p.now - p.first) > 260) {
+              this.found = reachedBoth ? 'Return to Neutral and hold still for a moment.' : 'Moving front/back detected. Push both front and rear, then Neutral.';
+              return;
+            }
+            const mid = Analog.mean(p);
+            const hi = yFirstSide >= 0 ? p.max : p.min;
+            const lo = yFirstSide >= 0 ? p.min : p.max;
+            yAxis = { src: p.src, lo, mid, hi };
+            for (const q of pins.pins.values()) Object.assign(q, { min: q.now, max: q.now, first: q.now, between: 0, recent: [] });
+            this.ask = 'Now move left-to-right across every H-gate column, pausing briefly in each lane (e.g. 1/2 → 3/4 → 5/6 → 7/R), then press Done.';
+            this.found = 'Front/back sensor found. Waiting for left/right columns…';
+            return;
+          }
+          // Phase 2: Learn 2..6 X-axis column centers in order!
+          for (const p of pins.pins.values()) {
+            if (p.src === yAxis.src || !Analog.still(p)) continue;
+            const list = stops.get(p.src) ?? stops.set(p.src, []).get(p.src);
+            const v = Analog.mean(p);
+            const same = list.findIndex((x) => Math.abs(x - v) < 180);
+            if (same < 0) list.push(v);
+            else list[same] = v;
+          }
+          const px = pins.moving(450, [yAxis.src]);
+          const cols = px ? (stops.get(px.src) ?? []).slice(0, 6) : [];
+          this.enough = cols.length >= 2;
+          if (px && cols.length >= 2) {
+            const packed = Array(6).fill(UNUSED);
+            cols.forEach((v, idx) => { packed[idx] = Math.min(253, Math.floor(v / 16)); });
+            this.found = `Found ${count(cols.length, 'column')} (${cols.length * 2} base gears). You can add Push-Down & Sequential right after clicking Done.`;
+            this.result = [{
+              type: TYPE.SHIFTER_XY,
+              option: cols.length, // push=OFF, seqSoft=0 until configured
+              deadzone: 58,
+              lo: yAxis.lo,
+              mid: yAxis.mid,
+              hi: yAxis.hi,
+              src: [yAxis.src, px.src, UNUSED, UNUSED, ...packed, UNUSED, UNUSED],
+            }];
+          } else if (px) {
+            this.found = `Left/right sensor found — pause in each column (${cols.length} so far).`;
+          }
+        },
+      };
+    },
+  },
+  {
+    id: 'shifter_btn', name: 'H / Sequential shifter (switches / Hall per gear)',
+    about: 'Microswitches, A3144 Hall sensors or shift-register inputs, optional push-down & sequential',
+    ask: 'Shift into each gear in order (1 → 2 → 3 → … → R), returning to Neutral between gears, then press Done.',
+    learner() {
+      const order = new Order();
+      return {
+        see(now) {
+          order.see(now, 10);
+          const n = order.list.length;
+          this.found = n ? `${count(n, 'gear')} learned so far. You can add Push-Down & Sequential right after clicking Done.` : '';
+          this.enough = n >= 2;
+          if (n >= 2) {
+            const seqDn = n >= 4 ? 2 : 0;
+            const seqUp = n >= 4 ? 3 : 1;
+            this.result = [{
+              type: TYPE.SHIFTER_BTN,
+              option: seqDn,
+              deadzone: 10,
+              lo: seqUp,
+              mid: DIGITAL_MOD,
+              hi: DIGITAL_MOD,
+              src: [UNUSED, UNUSED, ...order.list],
+            }];
+          }
+        },
+      };
+    },
+  },
   {
     id: 'encoder', name: 'Rotary encoder', about: 'Turns forever, with clicks',
     ask: 'Turn it slowly in one direction, one click at a time.',

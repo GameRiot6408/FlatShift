@@ -605,13 +605,157 @@ static void badControlsRefused() {
            "1 6 0 0 0 0 0 4095 3",        // analog on a shift register
            "1 6 0 0 0 0 0 4095 138",      // pin cannot read analog
            "1 6 0 0 0 9 0 9 130",         // no travel
-           "1 9 0 0 0 0 0 0 4", "24 1 0 0 0 0 0 0 4", "1", "1 1", "x",
+           "1 10 0 0 0 0 0 0 4", "24 1 0 0 0 0 0 0 4", "1", "1 1", "x",
+           "1 8 0 1 58 700 2048 3400 128 129 254 254 200 150 254 254 254 254 254 254",   // cols < 2
+           "1 8 0 4 58 3400 2048 3500 128 129 254 254 200 150 100 50 254 254 254 254",   // lo & hi same side of mid
+           "1 8 0 4 58 700 2048 3400 128 128 254 254 200 150 100 50 254 254 254 254",    // duplicate X/Y pin
+           "1 9 0 0 10 1 4096 4096 254 254 10",                                           // only 1 gear
            "1 4 0 0 0 0 0 0 1 2 3 4 5 6 7 8 9 10 11 12 13"})
     CHECK(!r.control(bad));
   CHECK(!has(r.send("set pins 0 4 7"), "\"ok\""));  // an encoder is on 0
   CHECK(r.app->config().controls[1].type == 0);
   CHECK(r.control("0 0"));  // removed: the wire is free again
   CHECK(r.control("1 1 0 0 0 0 0 0 128"));
+}
+
+static void shifterXY() {
+  Rig r;
+  r.send("set chips 0");
+  sim::hiss = [] { return (int)(rng() % 21) - 10; };
+  // 4 cols (7+R) on Y=pin 1 (129), X=pin 2 (130), analog SS49E Push-Down=pin 3 (131), analog SS49E Mode=pin 4 (132)
+  // Plus analog Handbrake pot on pin 0 (128) running simultaneously!
+  // option: cols=4 | (SHIFT_PUSH_LATCH=3 << 3) = 4 | 24 = 28 -> 20 buttons (0..19)
+  sim::pot[0] = 500;   // handbrake rest
+  sim::pot[1] = 2048;  // Y neutral
+  sim::pot[2] = 2408;  // X col 1 (3/4)
+  sim::pot[3] = 2056;  // push-down SS49E rest
+  sim::pot[4] = 2056;  // mode SS49E rest
+  CHECK(r.control("0 6 2 0 2 500 0 3600 128"));  // Handbrake on Z axis (2)
+  // src: Y=129, X=130, Push=131, Mode=132, cols=[205(3288), 150(2408), 100(1608), 50(808), 254, 254], pushRest=128(2056), modeRest=128(2056)
+  CHECK(r.control("1 8 0 28 58 700 2048 3400 129 130 131 132 205 150 100 50 254 254 128 128"));
+  r.ms(40);
+  CHECK(r.buttons() == 0);
+  CHECK(r.axis(2) == 0);
+
+  // Test all 8 normal H-pattern gears (Buttons 1..8 -> bit 0..7)
+  const int colX[4] = {3288, 2408, 1608, 808};
+  for (int col = 0; col < 4; col++) {
+    sim::pot[2] = colX[col];
+    sim::pot[1] = 3350;  // Front (1, 3, 5, 7)
+    r.ms(30);
+    CHECK(r.buttons() == (1ull << (col * 2)));
+    sim::pot[1] = 2048;  // Neutral
+    r.ms(15);
+    CHECK(r.buttons() == 0);
+    sim::pot[1] = 750;   // Rear (2, 4, 6, R)
+    r.ms(30);
+    CHECK(r.buttons() == (1ull << (col * 2 + 1)));
+    sim::pot[1] = 2048;
+    r.ms(15);
+  }
+
+  // Test ETS2 Hands-Free Push-Down Latch: push down in Neutral -> engage Gear 1 -> release Push-Down while STILL in gear!
+  sim::pot[3] = 3100;  // Push-Down magnet engaged (North pole)
+  sim::pot[2] = colX[0];
+  r.ms(20);
+  sim::pot[1] = 3350;  // Shift into Gear 1 while pushed down -> Button 9 (bit 8)
+  r.ms(30);
+  CHECK(r.buttons() == (1ull << 8));
+  sim::pot[3] = 2056;  // Release push-down sensor while STILL engaged in gear -> MUST stay latched on Button 9!
+  r.ms(40);
+  CHECK(r.buttons() == (1ull << 8));
+  sim::pot[1] = 2048;  // Return to Neutral -> clears latch!
+  r.ms(20);
+  CHECK(r.buttons() == 0);
+  sim::pot[1] = 3350;  // Re-engage Gear 1 normally -> back to Button 1 (bit 0)!
+  r.ms(30);
+  CHECK(r.buttons() == (1ull << 0));
+  sim::pot[1] = 2048;
+  r.ms(15);
+
+  // Test Auto Sequential Mode via SS49E Mode slider (South pole = 1100!) + simultaneous analog Handbrake pull!
+  sim::pot[4] = 1100;  // SEQ mode engaged (opposite pole works too!)
+  sim::pot[0] = 3600;  // Pull Handbrake to 100%!
+  r.ms(40);
+  CHECK(r.axis(2) == 4095);
+  sim::pot[1] = 3350;  // Front = Seq Down (Btn 17 -> bit 16)
+  r.ms(30);
+  CHECK(r.buttons() == (1ull << 16));
+  sim::pot[1] = 750;   // Rear = Seq Up (Btn 18 -> bit 17)
+  r.ms(30);
+  CHECK(r.buttons() == (1ull << 17));
+  sim::pot[1] = 2048;
+  r.ms(15);
+
+  // Test Bonus Push-Down + Sequential (Buttons 19 & 20 -> bits 18 & 19)
+  sim::pot[3] = 1000;  // Push-Down South pole
+  r.ms(15);
+  sim::pot[1] = 750;
+  r.ms(30);
+  CHECK(r.buttons() == (1ull << 19));
+  sim::pot[1] = 2048;
+  sim::pot[3] = 2056;
+  sim::pot[4] = 2056;
+  r.ms(20);
+
+  // Test Sequential Timed Tap + Swap Direction (option |= 0x60 -> 28 | 96 = 124)
+  CHECK(r.control("1 8 0 124 58 700 2048 3400 129 130 131 132 205 150 100 50 254 254 128 128"));
+  sim::pot[4] = 3100;  // SEQ mode on
+  r.ms(20);
+  const size_t from = r.mark();
+  sim::pot[1] = 3350;  // Front with SWAP -> fires ONE timed tap of Seq Up (bit 17), then releases while still held!
+  r.ms(120);
+  CHECK(r.presses(17, from) == 1);
+  CHECK(r.buttons() == 0);
+
+  // Test Logitech G29 Reverse-Only mode (3 cols = 6 gates, SHIFT_PUSH_REV=1 << 3 -> option = 11 -> 7 buttons) + Inverted Y (lo=3400 > hi=700)
+  sim::pot[1] = 2048;
+  sim::pot[3] = 2056;
+  CHECK(r.control("1 8 0 11 58 3400 2048 700 129 130 131 254 205 150 50 254 254 254 128 254"));
+  r.ms(30);
+  sim::pot[2] = 808;   // Col 2 (5/6)
+  sim::pot[1] = 3350;  // Inverted Rear -> Gear 6 (bit 5)
+  r.ms(30);
+  CHECK(r.buttons() == (1ull << 5));
+  sim::pot[3] = 3200;  // Push-Down in Gear 6 -> Reverse (bit 6)!
+  r.ms(30);
+  CHECK(r.buttons() == (1ull << 6));
+}
+
+static void shifterBtn() {
+  Rig r;
+  r.ms(20);
+  // 8 switch gears on 74HC165 inputs 0..7, digital Push-Down on input 8, digital Mode on input 9
+  // option: seqDownIdx=2 (Gear 3) | (SHIFT_PUSH_LATCH=3 << 3) = 26, deadzone=12ms settle, seqUpIdx=lo=3 (Gear 4)
+  CHECK(r.control("0 9 20 26 12 3 4096 4096 8 9 0 1 2 3 4 5 6 7"));
+  r.ms(20);
+  CHECK(r.buttons() == 0);
+
+  // Normal Gear 5 (input 4 -> out 20 + 4 = 24)
+  sim::board.pressed = 1u << 4;
+  r.ms(25);
+  CHECK(r.buttons() == (1ull << 24));
+  sim::board.pressed = 0;
+  r.ms(15);
+
+  // Push-Down (input 8) + Gear 2 (input 1) -> out 20 + 8 + 1 = 29, stays latched when input 8 releases!
+  sim::board.pressed = (1u << 8) | (1u << 1);
+  r.ms(25);
+  CHECK(r.buttons() == (1ull << 29));
+  sim::board.pressed = 1u << 1;
+  r.ms(30);
+  CHECK(r.buttons() == (1ull << 29));
+  sim::board.pressed = 0;
+  r.ms(15);
+  CHECK(r.buttons() == 0);
+
+  // Sequential Mode (input 9): Gear 3 (input 2) -> Seq Down (20+16=36), Gear 4 (input 3) -> Seq Up (37)
+  sim::board.pressed = (1u << 9) | (1u << 2);
+  r.ms(25);
+  CHECK(r.buttons() == (1ull << 36));
+  sim::board.pressed = (1u << 9) | (1u << 3);
+  r.ms(25);
+  CHECK(r.buttons() == (1ull << 37));
 }
 
 static void learnSeesNewControls() {
@@ -688,6 +832,8 @@ int main() {
       {"toggles", toggles},
       {"D-pad", dpad},
       {"pots and joysticks", potsAndSticks},
+      {"2-axis analog Hall/pot shifter + handbrake", shifterXY},
+      {"button/switch H & sequential shifter", shifterBtn},
       {"axes never delay buttons", axesNeverDelayButtons},
       {"eight chips", eightChips},
       {"no shift registers", withoutShiftRegisters},

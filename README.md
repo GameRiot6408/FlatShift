@@ -18,7 +18,9 @@ Firmware that turns a DIY steering wheel or button box into a fast, dependable g
 | Toggle switch | One | A tap on every flip, or separate buttons for on and off |
 | D-pad, 5-way or funky switch | Four, plus its push button | The D-pad, in 8 directions |
 | Joystick | Two analog pins | Two axes with a centre dead zone |
-| Pot, slider, analog paddle | One analog pin | An axis |
+| Pot, slider, analog paddle, handbrake | One analog pin | An axis |
+| H / Sequential shifter (2-axis analog) | Two analog pins (Hall `SS49E` or pots), plus optional push-down and mode sensors | 4 to 12+ H-pattern gear buttons, double push-down layer (G29 reverse or ETS2 16-gear latch), and separate sequential up/down buttons |
+| H / Sequential shifter (switches / Hall per gear) | 2 to 10 switch, `A3144` Hall or shift-register inputs, plus optional push-down and mode sensors | Same customizable H-pattern, push-down double layer and sequential modes |
 
 In total: **60 buttons, a D-pad and 8 axes**, from up to 8 shift registers (64 inputs) and 24 controls (10 on a Pro Micro).
 

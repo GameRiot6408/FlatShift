@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The list of controls, and adding one by moving it.
+// The list of controls, live shifter gate visualizer, and adding one by moving it.
 import {
-  AXIS_NAMES, BUTTONS, KINDS, TYPE, command, freeButtons, isPin, outputs, pinOf, place, snapshot, wires,
+  AXIS_NAMES, BUTTONS, KINDS, SHIFT_FLAGS, SHIFT_PUSH, TYPE, UNUSED,
+  applyShifterModifier, command, freeButtons, isPin, isShifter, learnModifier,
+  outputs, pinOf, place, readingOffset, shifterCols, shifterGears, shifterHButtons,
+  shifterHasSeq, shifterLabels, shifterModeAnalog, shifterModeWire, shifterPushAnalog,
+  shifterPushMode, shifterPushWire, snapshot, wires,
 } from './controls.js';
 import { STATUS } from './board.js';
 import { h, setText, toast } from './util.js';
@@ -9,11 +13,13 @@ import { h, setText, toast } from './util.js';
 const NAMES = {
   [TYPE.BUTTON]: 'Button', [TYPE.TOGGLE]: 'Toggle switch', [TYPE.ENCODER]: 'Encoder',
   [TYPE.SWITCH]: 'Rotary switch', [TYPE.LADDER]: 'Rotary switch', [TYPE.AXIS]: 'Pot', [TYPE.HAT]: 'D-pad',
+  [TYPE.SHIFTER_XY]: 'H / Sequential shifter (2-axis)',
+  [TYPE.SHIFTER_BTN]: 'H / Sequential shifter (switches)',
 };
 const HAT = ['Up', 'Up right', 'Right', 'Down right', 'Down', 'Down left', 'Left', 'Up left', ''];
 
 export function createControls(root, board, send) {
-  let learning = null; // { kind, learner }
+  let learning = null; // { kind, learner, modTarget?: { control, which } }
   let choosing = false;
   let key = '';
   let shown = false;
@@ -21,6 +27,7 @@ export function createControls(root, board, send) {
 
   const list = () => board.controls.filter(Boolean);
   const pinName = (p) => `${board.hello.prefix}${board.hello.prefix === 'D' ? '' : ' '}${p}`;
+  const srcName = (s) => (s === UNUSED ? 'none' : isPin(s) ? pinName(pinOf(s)) : `input ${s + 1}`);
   const wireNames = (all) => {
     const inputs = all.filter((s) => !isPin(s)).map((s) => s + 1);
     const inOrder = inputs.length > 2 && inputs.every((n, i) => !i || n === inputs[i - 1] + 1);
@@ -39,7 +46,7 @@ export function createControls(root, board, send) {
   function change(c, patch) {
     const next = { ...c, ...patch };
     // A different option can need more buttons than there is room for here.
-    if (outputs(next) > outputs(c)) {
+    if (outputs(next) > outputs(c) || next.out + outputs(next) > BUTTONS) {
       const at = freeButtons(outputs(next), board.cfg.chips, board.controls, next);
       if (at < 0) return toast('There are not enough free button numbers for that.', 'bad');
       next.out = at;
@@ -53,9 +60,102 @@ export function createControls(root, board, send) {
     return h('label', {}, label, node);
   }
 
+  function beginModifierLearn(c, which) {
+    const label = which === 'push' ? 'Push-Down' : 'Sequential Mode';
+    const currentWire = which === 'push' ? shifterPushWire(c) : shifterModeWire(c);
+    let target = c;
+    if (currentWire !== UNUSED) {
+      target = applyShifterModifier(c, which, null);
+      send(command(c.i, target));
+    }
+    learning = {
+      kind: { id: 'modifier', name: `${label} sensor` },
+      learner: learnModifier(label),
+      modTarget: { control: target, which },
+    };
+    choosing = false;
+    send('learn 1');
+    draw();
+  }
+
+  function shifterOptions(c) {
+    const flip = (text, patch) => h('button', { class: 'btn', text, onclick: () => change(c, patch) });
+    const pm = shifterPushMode(c);
+    const hasPush = shifterPushWire(c) !== UNUSED;
+    const hasMode = shifterModeWire(c) !== UNUSED;
+    const softSeq = !!(c.option & SHIFT_FLAGS.SOFT);
+    const hasSeq = shifterHasSeq(c);
+    const seqSwap = !!(c.option & SHIFT_FLAGS.SWAP);
+    const seqTap = !!(c.option & SHIFT_FLAGS.TAP);
+    const parts = [];
+
+    parts.push(
+      select('Push-Down layer', [
+        [SHIFT_PUSH.OFF, 'Off (single layer)'],
+        [SHIFT_PUSH.REV, 'Reverse only (G29 style)'],
+        [SHIFT_PUSH.DOUBLE, 'All gears double (live)'],
+        [SHIFT_PUSH.LATCH, 'All gears double (hands-free latch)'],
+      ], pm, (v) => change(c, { option: (c.option & ~0x18) | (v << 3) })),
+      h('button', {
+        class: 'btn',
+        text: hasPush ? `Re-learn Push-Down (${srcName(shifterPushWire(c))}${shifterPushAnalog(c) ? ' Hall' : ''})` : 'Learn Push-Down sensor',
+        onclick: () => beginModifierLearn(c, 'push'),
+      }),
+      hasPush && h('button', { class: 'btn', text: 'Clear Push-Down', onclick: () => change(c, applyShifterModifier(c, 'push', null)) }),
+      select('Mode switch', [
+        [0, hasMode ? `Hardware sensor (${srcName(shifterModeWire(c))}${shifterModeAnalog(c) ? ' Hall' : ''})` : 'H-pattern only'],
+        [1, 'Force Sequential (software)'],
+      ], softSeq ? 1 : 0, (v) => change(c, { option: v ? (c.option | SHIFT_FLAGS.SOFT) : (c.option & ~SHIFT_FLAGS.SOFT) })),
+      h('button', {
+        class: 'btn',
+        text: hasMode ? 'Re-learn Mode sensor' : 'Learn Mode (H↔Seq) sensor',
+        onclick: () => beginModifierLearn(c, 'mode'),
+      }),
+      hasMode && h('button', { class: 'btn', text: 'Clear Mode', onclick: () => change(c, applyShifterModifier(c, 'mode', null)) }),
+    );
+
+    if (hasSeq) {
+      parts.push(
+        select('Sequential output', [[0, 'Hold while pushed'], [1, 'Timed tap (prevents double shift)']], seqTap ? 1 : 0,
+          (v) => change(c, { option: v ? (c.option | SHIFT_FLAGS.TAP) : (c.option & ~SHIFT_FLAGS.TAP) })),
+        flip(seqSwap ? 'Seq dir: Forward = Up' : 'Seq dir: Pull Back = Up', {
+          option: seqSwap ? (c.option & ~SHIFT_FLAGS.SWAP) : (c.option | SHIFT_FLAGS.SWAP),
+        }),
+      );
+    }
+
+    if (c.type === TYPE.SHIFTER_XY) {
+      const cols = shifterCols(c);
+      const revCols = c.src.slice();
+      const activeCols = revCols.slice(4, 4 + cols).reverse();
+      activeCols.forEach((v, i) => { revCols[4 + i] = v; });
+      parts.push(
+        select('Y engage', [...new Set([35, 45, 55, 58, 65, 75, c.deadzone])].sort((a, b) => a - b).map((n) => [n, `${n} %`]),
+          c.deadzone, (deadzone) => change(c, { deadzone })),
+        flip('Invert Y', { lo: c.hi, hi: c.lo }),
+        flip('Reverse columns', { src: revCols }),
+      );
+    } else {
+      const g = shifterGears(c);
+      const gearChoices = Array.from({ length: g }, (_, i) => [i, i === g - 1 && g >= 4 ? 'Reverse' : `Gear ${i + 1}`]);
+      const revGears = [c.src[0], c.src[1], ...c.src.slice(2).reverse()];
+      parts.push(
+        select('Misshift filter', [...new Set([0, 5, 10, 15, 25, 40, c.deadzone])].sort((a, b) => a - b).map((n) => [n, `${n} ms`]),
+          c.deadzone, (deadzone) => change(c, { deadzone })),
+        hasSeq && select('Seq Down gate', gearChoices.slice(0, Math.min(8, g)), c.option & 7,
+          (v) => v !== c.lo && change(c, { option: (c.option & ~7) | v })),
+        hasSeq && select('Seq Up gate', gearChoices, c.lo,
+          (v) => v !== (c.option & 7) && change(c, { lo: v })),
+        flip('Reverse gear order', { src: revGears }),
+      );
+    }
+    return parts.filter(Boolean);
+  }
+
   function options(c) {
     const flip = (text, patch) => h('button', { class: 'btn', text, onclick: () => change(c, patch) });
     const parts = [];
+    if (isShifter(c)) parts.push(...shifterOptions(c));
     if (c.type === TYPE.ENCODER) {
       parts.push(
         select('One click is', [[4, '4 steps (most encoders)'], [2, '2 steps'], [1, '1 step']], c.option, (option) => change(c, { option })),
@@ -83,6 +183,43 @@ export function createControls(root, board, send) {
     return parts;
   }
 
+  function buildGateViz(c) {
+    const g = shifterGears(c);
+    const cols = c.type === TYPE.SHIFTER_XY ? shifterCols(c) : Math.ceil(g / 2);
+    const labels = shifterLabels(c);
+    const pm = shifterPushMode(c);
+    const hBtns = shifterHButtons(c);
+    const tiles = [];
+    const topRow = [];
+    const botRow = [];
+    for (let col = 0; col < cols; col++) {
+      const topIdx = col * 2;
+      const botIdx = col * 2 + 1;
+      const makeTile = (idx) => {
+        if (idx >= g) return h('span', { class: 'gate-cell empty' });
+        const sub = pm >= SHIFT_PUSH.DOUBLE ? ` / ${labels[g + idx]}` : (pm === SHIFT_PUSH.REV && idx === g - 1 ? ' / R' : '');
+        const el = h('span', { class: 'gate-cell', text: `${labels[idx]}${sub}` });
+        tiles.push({ idx, el });
+        return el;
+      };
+      topRow.push(makeTile(topIdx));
+      botRow.push(makeTile(botIdx));
+    }
+    const dot = c.type === TYPE.SHIFTER_XY ? h('i', { class: 'gate-dot' }) : null;
+    const seqTiles = [];
+    if (shifterHasSeq(c)) {
+      const seqCount = pm >= SHIFT_PUSH.DOUBLE ? 4 : 2;
+      for (let k = 0; k < seqCount; k++) {
+        const el = h('span', { class: 'gate-seq', text: labels[hBtns + k] });
+        seqTiles.push({ offset: hBtns + k, el });
+      }
+    }
+    const box = h('div', { class: 'gate-wrap' },
+      h('div', { class: 'gate-grid', style: `--gcols:${cols}` }, ...topRow, ...botRow, dot),
+      seqTiles.length && h('div', { class: 'gate-seq-row' }, ...seqTiles.map((s) => s.el)));
+    return { box, tiles, seqTiles, dot, g, pm, hBtns, labels };
+  }
+
   function row(c) {
     const n = outputs(c);
     const what = c.type === TYPE.AXIS ? `Axis ${AXIS_NAMES[c.out]}`
@@ -90,12 +227,14 @@ export function createControls(root, board, send) {
         : n > 1 ? `Buttons ${c.out + 1} ${n > 2 ? 'to' : 'and'} ${c.out + n}` : `Button ${c.out + 1}`;
     const value = h('output');
     const fill = h('i');
+    const gate = isShifter(c) ? buildGateViz(c) : null;
     const el = h('li', { class: 'control' },
       h('div', { class: 'control-head' },
         h('b', { text: c.type === TYPE.AXIS && c.option ? 'Joystick' : NAMES[c.type] }),
         h('span', { text: `${what}, on ${wireNames(wires(c))}` }),
         value),
       c.type === TYPE.AXIS && h('div', { class: 'axis' }, fill),
+      gate && gate.box,
       h('div', { class: 'row' }, options(c)));
     return {
       el,
@@ -107,6 +246,36 @@ export function createControls(root, board, send) {
           return;
         }
         if (c.type === TYPE.HAT) return setText(value, HAT[board.live.hat] ?? '');
+        if (gate) {
+          const active = [];
+          for (let k = 0; k < n; k++) if (board.live.buttons >> BigInt(c.out + k) & 1n) active.push(k);
+          const activeSet = new Set(active);
+          for (const { idx, el: cel } of gate.tiles) {
+            const upOn = activeSet.has(idx);
+            const dnOn = (gate.pm >= SHIFT_PUSH.DOUBLE && activeSet.has(gate.g + idx))
+              || (gate.pm === SHIFT_PUSH.REV && idx === gate.g - 1 && activeSet.has(gate.g));
+            cel.classList.toggle('on', upOn);
+            cel.classList.toggle('pd', dnOn);
+          }
+          for (const { offset, el: sel } of gate.seqTiles) sel.classList.toggle('on', activeSet.has(offset));
+          if (gate.dot) {
+            const off = readingOffset(board.controls, c.i);
+            const ry = board.readings[off];
+            const rx = board.readings[off + 1];
+            if (ry !== undefined && rx !== undefined) {
+              const cols = shifterCols(c);
+              const x0 = c.src[4] * 16 + 8;
+              const x1 = c.src[4 + cols - 1] * 16 + 8;
+              const nx = x1 !== x0 ? Math.max(0, Math.min(1, (rx - x0) / (x1 - x0))) : 0.5;
+              // Top = hi (front), Bottom = lo (rear)
+              const ny = c.lo !== c.hi ? Math.max(0, Math.min(1, (ry - c.hi) / (c.lo - c.hi))) : 0.5;
+              gate.dot.style.left = `${(8 + nx * 84).toFixed(1)}%`;
+              gate.dot.style.top = `${(12 + ny * 76).toFixed(1)}%`;
+            }
+          }
+          setText(value, active.length ? active.map((k) => `${gate.labels[k]} (B${c.out + k + 1})`).join(', ') : 'Neutral');
+          return;
+        }
         const on = [];
         for (let k = 0; k < n; k++) if (board.live.buttons >> BigInt(c.out + k) & 1n) on.push(c.out + k + 1);
         setText(value, on.join(', '));
@@ -127,15 +296,21 @@ export function createControls(root, board, send) {
   }
 
   function finish() {
-    const { learner } = learning;
+    const { learner, modTarget } = learning;
     learning = null;
+    send('learn 0');
+    if (modTarget) {
+      const updated = applyShifterModifier(modTarget.control, modTarget.which, learner.mod);
+      change(modTarget.control, updated);
+      toast(`${modTarget.which === 'push' ? 'Push-Down' : 'Sequential Mode'} sensor saved.`, 'good');
+      draw();
+      return;
+    }
     try {
       const placed = place(learner.result, board.hello, board.cfg.chips, board.controls);
-      send('learn 0');
       for (const c of placed) send(command(c.i, c));
       toast(placed.length > 1 ? 'Joystick added.' : `${NAMES[placed[0].type]} added.`, 'good');
     } catch (e) {
-      send('learn 0');
       toast(e.message, 'bad');
     }
     draw();
@@ -149,18 +324,18 @@ export function createControls(root, board, send) {
     const { live } = board;
     const waiting = !!(live && live.status & (STATUS.FINDING | STATUS.FAULT));
     const parts = [
-      h('h2', { text: 'Encoders, switches, pots and joysticks' }),
+      h('h2', { text: 'Encoders, switches, pots, joysticks and shifters' }),
       h('p', { text: 'Buttons on the shift registers work without any setup. Add anything else here: pick what it is, move it, and FlatShift finds its wires.' }),
     ];
     rows = [];
     if (learning) {
-      const analogKind = ['ladder', 'stick', 'pot'].includes(learning.kind.id);
+      const analogKind = ['ladder', 'stick', 'pot', 'shifter_xy'].includes(learning.kind.id);
       ask = h('p', { class: 'ask', 'aria-live': 'polite', text: learning.learner.ask || learning.kind.ask });
       found = h('p', { class: 'note' });
       doneButton = h('button', { class: 'btn primary', text: 'Done', disabled: true, onclick: finish });
       parts.push(h('div', { class: 'learning' },
         h('b', { text: learning.kind.name }), ask, found,
-        analogKind && h('p', { class: 'note', text: `This needs a pin that can read analog. Free ones: ${freeAnalog().join(', ') || 'none left'}.` }),
+        analogKind && h('p', { class: 'note', text: `This needs analog pin(s). Free ones: ${freeAnalog().join(', ') || 'none left'}.` }),
         h('div', { class: 'row' }, doneButton, h('button', { class: 'btn', text: 'Cancel', onclick: () => { stop(); draw(); } }))));
     } else if (choosing) {
       parts.push(h('div', { class: 'kinds' }, KINDS.map((k) => h('button', { class: 'kind', onclick: () => begin(k) }, h('b', { text: k.name }), h('span', { text: k.about })))),

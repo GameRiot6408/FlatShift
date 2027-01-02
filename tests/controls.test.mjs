@@ -2,7 +2,10 @@
 // How controls are recognised by moving them.  node --test tests/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { KINDS, TYPE, freeButtons, place, plainButtons } from '../app/js/controls.js';
+import {
+  DIGITAL_MOD, KINDS, SHIFT_FLAGS, SHIFT_PUSH, TYPE, UNUSED,
+  applyShifterModifier, freeButtons, learnModifier, outputs, place, plainButtons, readingOffset, shifterLabels, wires,
+} from '../app/js/controls.js';
 
 const learner = (id) => { const k = KINDS.find((x) => x.id === id); return Object.assign(k.learner(), { ask0: k.ask }); };
 const frame = (on = [], touched = [], levels = {}) => ({
@@ -101,4 +104,81 @@ test('buttons: reuses the numbers its own wires gave up', () => {
   assert.equal(stick[0].out, 0);
   assert.throws(() => place([{ type: TYPE.BUTTON, src: [130] }], hello, 3, [a, b, stick[0]]), /all are used/);
   assert.equal(freeButtons(61, 0, [], { i: 0, type: TYPE.SWITCH, src: [] }), -1);
+});
+
+test('shifter_xy: learns Y front/rear then 4 X columns (7+R) and modifiers', () => {
+  const l = learner('shifter_xy');
+  // Phase 1: sweep Y (pin 129) front -> neutral -> rear -> neutral while holding X (pin 130) near middle
+  for (const vy of [2050, 2600, 3400, 2600, 2050, 1400, 700, 1400, ...Array(12).fill(2040)]) {
+    l.see(frame([], [], { 129: vy, 130: 2100 + (vy % 5) * 15 }));
+  }
+  assert.match(l.ask, /column/i);
+  assert.ok(!l.enough);
+  // Phase 2: pause in 4 distinct X columns (1/2, 3/4, 5/6, 7/R)
+  for (const vx of [3300, 2450, 1650, 820]) {
+    for (let i = 0; i < 12; i++) l.see(frame([], [], { 129: 2040, 130: vx + (i % 3) * 8 }));
+  }
+  assert.ok(l.enough);
+  const c = l.result[0];
+  assert.equal(c.type, TYPE.SHIFTER_XY);
+  assert.equal(c.option, 4); // 4 columns -> 8 base gears
+  assert.equal(c.src.length, 12);
+  assert.equal(c.src[0], 129);
+  assert.equal(c.src[1], 130);
+  assert.equal(c.src[2], UNUSED);
+  assert.equal(c.src[3], UNUSED);
+  assert.equal(outputs(c), 8);
+  assert.deepEqual(wires(c), [129, 130]);
+
+  // Learn analog SS49E Push-Down on pin 131 (rest ~2048 -> magnet pulls to ~3100)
+  const mp = learnModifier('Push-Down');
+  for (let i = 0; i < 6; i++) mp.see(frame([], [], { 131: 2050, 132: 2040 }));
+  mp.see(frame([], [], { 131: 3150, 132: 2040 }));
+  assert.ok(mp.done);
+  assert.equal(mp.mod.wire, 131);
+  assert.equal(mp.mod.analog, true);
+
+  // Learn digital Mode switch on shift register input 7
+  const mm = learnModifier('Mode');
+  mm.see(frame([], [], { 132: 4095 }));
+  mm.see(frame([7], [7], { 132: 4095 }));
+  assert.ok(mm.done);
+  assert.equal(mm.mod.wire, 7);
+  assert.equal(mm.mod.analog, false);
+
+  const c2 = applyShifterModifier(applyShifterModifier(c, 'push', mp.mod), 'mode', mm.mod);
+  assert.equal(outputs(c2), 20); // 8 normal + 8 push-down + 2 seq + 2 PD seq
+  assert.deepEqual(wires(c2), [129, 130, 131, 7]);
+  assert.equal(shifterLabels(c2).length, 20);
+  assert.equal(shifterLabels(c2)[7], 'R');
+  assert.equal(shifterLabels(c2)[15], 'R2');
+  assert.equal(shifterLabels(c2)[16], 'Seq −');
+  assert.equal(shifterLabels(c2)[17], 'Seq +');
+
+  // Handbrake pot in slot 0 (1 reading) + shifter_xy in slot 1 (2 readings)
+  const hb = { i: 0, type: TYPE.AXIS, out: 0, src: [128] };
+  const sh = { ...c2, i: 1, out: 0 };
+  assert.equal(readingOffset([hb, sh], 1), 1);
+});
+
+test('shifter_btn: learns switch/A3144 gears and supports G29 Reverse + software Seq', () => {
+  const l = learner('shifter_btn');
+  for (const s of [10, 11, 12, 13, 14, 15]) {
+    l.see(frame([s], [s]));
+    l.see(frame([], [s]));
+  }
+  assert.ok(l.enough);
+  const c = l.result[0];
+  assert.equal(c.type, TYPE.SHIFTER_BTN);
+  assert.equal(c.src[0], UNUSED);
+  assert.equal(c.src[1], UNUSED);
+  assert.deepEqual(c.src.slice(2), [10, 11, 12, 13, 14, 15]);
+  assert.equal(c.mid, DIGITAL_MOD);
+  assert.equal(outputs(c), 6);
+
+  // Switch to G29 Reverse-Only + software Sequential -> 6 + 1 + 2 = 9 outputs
+  const g29 = { ...c, option: (c.option & ~0x18) | (SHIFT_PUSH.REV << 3) | SHIFT_FLAGS.SOFT };
+  assert.equal(outputs(g29), 9);
+  const placed = place([g29], { controls: 10 }, 0, []);
+  assert.equal(placed[0].out, 0);
 });

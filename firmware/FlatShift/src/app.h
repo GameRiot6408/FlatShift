@@ -685,8 +685,15 @@ class App {
     } else {
       tx_.print('a');
       for (uint8_t i = 0; i < AXES; i++) column(controls_.axes[i]);
-      for (uint8_t i = 0; i < MAX_CONTROLS; i++)
-        if (cfg_.controls[i].analog()) column(controls_.reading(i));  // raw, in slot order
+      for (uint8_t i = 0; i < MAX_CONTROLS; i++) {
+        const Control& c = cfg_.controls[i];
+        if (c.type == CONTROL_AXIS || c.type == CONTROL_LADDER)
+          column(controls_.reading(i));  // raw, in slot order
+        else if (c.type == CONTROL_SHIFTER_XY) {
+          column(controls_.reading(i));   // Y raw
+          column(controls_.readingX(i));  // X raw
+        }
+      }
     }
     tx_.print('\n');
   }

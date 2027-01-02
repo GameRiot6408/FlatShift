@@ -1,4 +1,4 @@
-# Serial protocol (version 2)
+# Serial protocol (version 3)
 
 One command per line at any baud rate over USB (115200 on a UART). Settings are saved at once.
 
@@ -23,7 +23,7 @@ Replies are JSON lines with `t` set to `hello`, `cfg`, `control`, `ok` or `err`.
 
 ## Controls
 
-| Type | Sources | Option |
+| Type | Sources | Option / Parameters |
 |---|---|---|
 | 1 button | 1 | |
 | 2 toggle | 1 | 0 every flip taps `out`; 1 on taps `out`, off taps `out`+1 |
@@ -32,14 +32,16 @@ Replies are JSON lines with `t` set to `hello`, `cfg`, `control`, `ok` or `err`.
 | 5 rotary switch with resistors | An analog pin, then 2 to 11 levels (reading / 16, up to 254) | As above |
 | 6 axis | An analog pin | 0 pot, 1 self-centring |
 | 7 D-pad | 4: up, right, down, left | |
+| 8 H / Sequential shifter (2-axis analog) | 12 entries: `pinY`, `pinX`, `pushWire` (or 254), `modeWire` (or 254), 6 X column centers `/ 16` (unused 254), `pushRest / 16` (254 = digital), `modeRest / 16` (254 = digital) | `option`: bits 0..2 = columns (`2..6`), bits 3..4 = push-down mode (`0` off, `1` G29 reverse-only, `2` all-gears double live, `3` all-gears double hands-free latch), bit 5 = swap seq dir, bit 6 = seq timed tap, bit 7 = force seq (software). `deadzone`: Y engage % (`20..90`). `lo`/`mid`/`hi`: Y rear, neutral, front raw readings (`0..4095`). |
+| 9 H / Sequential shifter (switches / Hall per gear) | `pushWire` (or 254), `modeWire` (or 254), then 2 to 10 gear inputs | `option`: bits 0..2 = seq-down gear index (`0..7`), bits 3..7 same as type 8. `deadzone`: anti-misshift settle ms (`0..50`). `lo`: seq-up gear index. `mid`/`hi`: push-down and mode analog rest (`0..4095`, or `4096` for digital switch/A3144/74HC165). |
 
-A source is 0 to 63 for a shift register input, or 128 + pin. `out` counts from 0: button 1 is 0, axis X is 0. `lo`, `mid` and `hi` are readings from 0 to 4095, for axes only.
+A source is 0 to 63 for a shift register input, 128 + pin, or 254 for an unused optional modifier. `out` counts from 0: button 1 is 0, axis X is 0. `lo`, `mid` and `hi` are readings from 0 to 4095 (or 4096 for digital shifter modifiers).
 
 ## Status lines
 
 ```
 s <status> <buttons> <inputs> <moved> <interval> <sent> <drops> <reason> <loop_us> <uptime_s> <data_pins>
-a <8 axes> <reading of each analog control, in slot order>
+a <8 axes> <raw readings of analog controls, in slot order (2 readings Y, X for type 8)>
 l <pins low> <pins moved> <reading of each analog pin>
 ```
 

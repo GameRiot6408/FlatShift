@@ -15,7 +15,7 @@
 namespace fs165 {
 
 static const uint16_t CONFIG_MAGIC = 0x4653;
-static const uint8_t CONFIG_VERSION = 2;
+static const uint8_t CONFIG_VERSION = 3;
 
 struct Config {
   uint16_t magic;

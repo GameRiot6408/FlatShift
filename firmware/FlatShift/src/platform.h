@@ -4,8 +4,8 @@
 
 #include <Arduino.h>
 
-#define FLATSHIFT_VERSION "0.10.0"
-#define FLATSHIFT_PROTOCOL 2
+#define FLATSHIFT_VERSION "0.11.0"
+#define FLATSHIFT_PROTOCOL 3
 
 #if defined(FLATSHIFT_HOST)
 #define FS_PLATFORM_HOST

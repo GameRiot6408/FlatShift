@@ -13,7 +13,7 @@ const REASONS = {
 export const reasonText = (code) => REASONS[code] ?? `Bluetooth code 0x${code.toString(16)}`;
 
 const BUTTON_MASK = (1n << 60n) - 1n;
-export const PROTOCOL = 2;
+export const PROTOCOL = 3;
 
 export class Board {
   constructor() { this.reset(); }
